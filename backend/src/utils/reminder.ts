@@ -10,18 +10,23 @@ export function generateMessage(
   const end = new Date(periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
 
   return [
-    `*Dear Parent,*`,
+    `*Dear Parents,*`,
     ``,
-    `This is a friendly reminder that the tuition fee for ${studentName} for the period ${start} to ${end} is still pending.`,
+    `Appke bachhe ki fees ka mahina pura ho chuka hai.`,
     ``,
+    `*Please pay!*`,
     `*Monthly Fee:*`,
-    `₹${monthlyFee}`,
+    `*₹${monthlyFee}*`,
     ``,
-    `Please make the payment at your convenience.`,
+    `---`,
     ``,
-    `*Thank you.*`,
-    `${userName}`,
-    `*TuitionBit App*`,
+    `*Dear Parents,*`,
+    ``,
+    `Your child's fees month is completed.`,
+    ``,
+    `*Please pay!*`,
+    `*Monthly Fee:*`,
+    `*₹${monthlyFee}*`,
   ].join('\n')
 }
 
