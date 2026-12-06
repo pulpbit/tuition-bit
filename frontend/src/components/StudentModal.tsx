@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { X, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
+import { indianMobileDigits } from '../lib/format';
 import type { Student } from '../types';
 
 interface StudentModalProps {
@@ -25,7 +26,7 @@ const EMPTY = {
   school: '',
   board: '',
   whatsapp: '',
-  monthly_fee: 0,
+  monthly_fee: '',
   joining_date: today(),
 };
 
@@ -56,8 +57,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
       name: student.name ?? '',
       school: student.school ?? '',
       board: student.board ?? '',
-      whatsapp: student.whatsapp ?? '',
-      monthly_fee: Number(student.monthly_fee) || 0,
+      whatsapp: indianMobileDigits(student.whatsapp ?? ''),
+      monthly_fee: String(student.monthly_fee ?? ''),
       joining_date: String(student.joining_date ?? '').slice(0, 10),
     });
 
@@ -92,9 +93,15 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
   if (!isOpen) return null;
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    let value = e.target.value;
+    if (e.target.name === 'monthly_fee') {
+      value = value.replace(/\D/g, '');
+    } else if (e.target.name === 'whatsapp') {
+      value = indianMobileDigits(value);
+    }
     setFormData((prev) => ({
       ...prev,
-      [e.target.name]: e.target.type === 'number' ? Number(e.target.value) : e.target.value,
+      [e.target.name]: value,
     }));
   };
 
@@ -132,6 +139,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
       const url = student ? `${API_URL}/api/students/${student.id}` : `${API_URL}/api/students`;
       const payload = {
         ...formData,
+        monthly_fee: Number(formData.monthly_fee || 0),
+        whatsapp: formData.whatsapp ? `+91${formData.whatsapp}` : '',
         name: accountName,
         class_name: (activeClasses.length > 0 ? activeClasses : allClasses).join(' | '),
         members: validChildren.map((child) => ({
@@ -273,15 +282,29 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
               </div>
 
               <div>
-                <label htmlFor="s-whatsapp" className="label">WhatsApp <span className="font-normal text-ink-400 normal-case">(optional)</span></label>
-                <input id="s-whatsapp" type="tel" name="whatsapp" value={formData.whatsapp} onChange={handleChange} className="input" placeholder="+91 98765 43210" />
-              </div>
-
-              <div>
                 <label htmlFor="s-fee" className="label">Monthly fee (whole family)</label>
                 <div className="relative">
                   <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-semibold text-ink-400">₹</span>
-                  <input id="s-fee" required type="number" min="0" name="monthly_fee" value={formData.monthly_fee} onChange={handleChange} className="input pl-8" />
+                  <input id="s-fee" required type="text" inputMode="numeric" pattern="[0-9]*" name="monthly_fee" value={formData.monthly_fee} onChange={handleChange} className="input pl-8" placeholder="0" />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="s-whatsapp" className="label">WhatsApp <span className="font-normal text-ink-400 normal-case">(optional)</span></label>
+                <div className="flex">
+                  <span className="inline-flex items-center rounded-l-xl border border-r-0 border-ink-200 bg-ink-50 px-3 text-sm font-semibold text-ink-500">+91</span>
+                  <input
+                    id="s-whatsapp"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
+                    name="whatsapp"
+                    value={formData.whatsapp}
+                    onChange={handleChange}
+                    className="input rounded-l-none"
+                    placeholder="98765 43210"
+                  />
                 </div>
               </div>
 

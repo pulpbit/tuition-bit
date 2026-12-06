@@ -36,3 +36,43 @@ export function currentMonthKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
+
+export function formatWhatsApp(value: string): string {
+  const digits = indianMobileDigits(value);
+  return digits ? `+91 ${digits}` : '';
+}
+
+export function indianMobileDigits(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  const mobile = digits.startsWith('91') && digits.length === 12
+    ? digits.slice(2)
+    : digits;
+  return mobile.slice(0, 10);
+}
+
+export function whatsAppLinkNumber(value: string): string {
+  const digits = indianMobileDigits(value);
+  return digits ? `91${digits}` : '';
+}
+
+export function parseISODate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (!match) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+/** `30 Nov – 29 Dec` for a billing cycle; falls back to the raw dates. */
+export function cycleLabel(startISO: string | null | undefined, endISO: string | null | undefined): string {
+  const start = parseISODate(startISO);
+  const end = parseISODate(endISO);
+  if (!start || !end) return '—';
+  const sameYear = start.getFullYear() === end.getFullYear();
+  const startLabel = start.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+  const endLabel = end.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${startLabel} – ${endLabel}`;
+}

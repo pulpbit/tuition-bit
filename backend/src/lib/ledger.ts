@@ -1,8 +1,7 @@
 import {
+  addAnchoredMonths,
   addDays,
-  addMonths,
   formatDate,
-  monthKeyOf,
   parseDate,
   toMonthKey,
   todayDate,
@@ -48,6 +47,8 @@ export interface PaymentRow {
   payment_date: string
   billing_period: string
   billing_month?: string | null
+  /** Start date of the billing cycle this payment covers (`YYYY-MM-DD`). */
+  cycle_key?: string | null
   payment_mode?: string | null
   notes?: string | null
   voided_at?: string | null
@@ -56,7 +57,8 @@ export interface PaymentRow {
 }
 
 export interface LedgerCycle {
-  monthKey: string
+  /** Start date of the cycle, used to match payments. */
+  key: string
   periodStart: string
   periodEnd: string
   dueDate: string
@@ -66,13 +68,19 @@ export interface LedgerCycle {
   paymentId?: string
   status: 'paid' | 'pending' | 'overdue'
   current: boolean
+  /** True once the cycle has fully elapsed, i.e. the fee is now outstanding. */
+  due: boolean
   previous: boolean
 }
 
 export interface LedgerSummary {
   cycles: LedgerCycle[]
+  /** Every unpaid cycle, including the one still running. */
   unpaid: LedgerCycle[]
+  /** Unpaid cycles that have started, so the tutor can record them early. */
   payable: LedgerCycle[]
+  /** Unpaid cycles that have finished: the real outstanding dues. */
+  dueCycles: LedgerCycle[]
   previousDue: number
   currentDue: number
   totalDue: number
@@ -151,7 +159,7 @@ export function buildLedger(
   const activePayments = payments.filter((payment) => !payment.voided_at)
 
   const cycles: LedgerCycle[] = []
-  const seenMonths = new Set<string>()
+  const seenCycles = new Set<string>()
 
   for (let index = 0; index < ordered.length; index++) {
     const enrollment = ordered[index]
@@ -166,61 +174,60 @@ export function buildLedger(
     const isLastOpen = index === ordered.length - 1 && !enrollment.end_date
     const previous = Boolean(enrollment.end_date) || !isLastOpen
 
-    // One cycle per calendar month the block overlaps. Joining or leaving
-    // mid-month still bills that month in full, and months between two blocks
-    // never appear at all.
-    let cursor = new Date(start.getFullYear(), start.getMonth(), 1)
+    // Cycles are anchored on the billing start date and keep that day every
+    // month: starting 24 Nov means 24 Nov-23 Dec, 24 Dec-23 Jan, and so on.
     let guard = 0
     while (guard++ < 600) {
-      const monthKey = monthKeyOf(cursor)
-      const next = addMonths(cursor, 1)
-      const monthEnd = addDays(next, -1)
-      const periodStart = start > cursor ? start : cursor
-      const periodEnd = end && end < monthEnd ? end : monthEnd
+      const cycleStart = addAnchoredMonths(start, guard - 1)
+      const cycleEnd = addDays(addAnchoredMonths(start, guard), -1)
+      const key = formatDate(cycleStart)
 
-      if (periodStart > now) break
-      if (end && periodStart > end) break
+      if (cycleStart > now) break
+      if (end && cycleStart > end) break
 
-      if (!seenMonths.has(monthKey)) {
-        seenMonths.add(monthKey)
+      const clippedEnd = end && end < cycleEnd ? end : cycleEnd
+
+      if (!seenCycles.has(key)) {
+        seenCycles.add(key)
         cycles.push({
-          monthKey,
-          periodStart: formatDate(periodStart),
-          periodEnd: formatDate(periodEnd),
-          dueDate: formatDate(periodEnd),
+          key,
+          periodStart: formatDate(cycleStart),
+          periodEnd: formatDate(clippedEnd),
+          dueDate: formatDate(clippedEnd),
           fee: Number(enrollment.monthly_fee || 0),
           enrollmentId: enrollment.id,
           paid: false,
           status: 'pending',
           current: false,
+          due: false,
           previous,
         })
       }
-
-      cursor = next
     }
   }
 
-  cycles.sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+  cycles.sort((a, b) => a.periodStart.localeCompare(b.periodStart))
 
-  // Apply payments oldest-first, one payment per month. Anything without a
-  // matching billable month is surfaced as unapplied instead of being deleted.
-  const cycleMonths = new Set(cycles.map((cycle) => cycle.monthKey))
+  // Match payments to the cycle they name (`cycle_key` = the cycle start date).
+  // Legacy rows have no cycle key: they are kept on record but deliberately do
+  // not settle any cycle, because the tutor is re-establishing billing starts
+  // from a fresh date.
+  const cycleKeys = new Set(cycles.map((cycle) => cycle.key))
   const applied = new Set<string>()
   const unappliedPayments: PaymentRow[] = []
 
   for (const payment of [...activePayments].sort((a, b) =>
     String(a.payment_date || '').localeCompare(String(b.payment_date || '')),
   )) {
-    const month = paymentMonth(payment)
-    if (month && cycleMonths.has(month) && !applied.has(month)) {
-      applied.add(month)
-      const cycle = cycles.find((item) => item.monthKey === month)
+    const key = payment.cycle_key
+    if (key && cycleKeys.has(key) && !applied.has(key)) {
+      applied.add(key)
+      const cycle = cycles.find((item) => item.key === key)
       if (cycle) {
         cycle.paid = true
         cycle.paymentId = payment.id
       }
-    } else {
+    } else if (key) {
       unappliedPayments.push(payment)
     }
   }
@@ -232,17 +239,30 @@ export function buildLedger(
       cycle.status = 'paid'
       continue
     }
-    const end = parseDate(cycle.periodEnd)
-    const isCurrent = Boolean(end) && now >= (parseDate(cycle.periodStart) as Date) && now <= (end as Date)
+    // A cycle only becomes due once it has fully elapsed: "nothing is due
+    // until the cycle completes". While it runs it is the current cycle and
+    // still payable, but it is not overdue or counted as outstanding.
+    const cycleEnd = parseDate(cycle.periodEnd)
+    const cycleStart = parseDate(cycle.periodStart)
+    const isCurrent = cycleEnd !== null && cycleStart !== null && now >= cycleStart && now <= cycleEnd
     cycle.current = isCurrent
-    cycle.status = end && now > end ? 'overdue' : 'pending'
+    cycle.due = cycleEnd !== null && now > cycleEnd
+    cycle.status = cycle.due ? 'overdue' : 'pending'
+    if (!cycle.due) continue
     if (cycle.previous) previousDue += cycle.fee
     else currentDue += cycle.fee
   }
 
   const unpaid = cycles.filter((cycle) => !cycle.paid)
-  const overdue = unpaid.some((cycle) => cycle.status === 'overdue')
-  const oldestUnpaid = unpaid[0] || null
+  const dueCycles = unpaid.filter((cycle) => cycle.due)
+  // Payable = every unpaid cycle that has started, so the tutor can still
+  // record the current (not yet finished) cycle when a family pays early.
+  const payable = unpaid.filter((cycle) => {
+    const start = parseDate(cycle.periodStart)
+    return start !== null && now >= start
+  })
+  const overdue = dueCycles.length > 0
+  const oldestUnpaid = dueCycles[0] || null
   const currentCycle = cycles.find((cycle) => cycle.current) || null
 
   const activeEnrollment = [...ordered].reverse().find((item) => !item.end_date) || ordered[ordered.length - 1]
@@ -251,15 +271,23 @@ export function buildLedger(
   return {
     cycles,
     unpaid,
-    payable: unpaid,
+    payable,
+    dueCycles,
     previousDue,
     currentDue,
     totalDue: previousDue + currentDue,
-    dueMonths: unpaid.length,
-    paidMonths: cycles.length - unpaid.length,
-    monthsPassed: cycles.length,
+    dueMonths: dueCycles.length,
+    paidMonths: cycles.filter((cycle) => cycle.paid).length,
+    monthsPassed: cycles.filter((cycle) => {
+      const end = parseDate(cycle.periodEnd)
+      return end !== null && now > end
+    }).length,
     totalPaid: activePayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0),
-    status: unpaid.length === 0 ? 'PAID' : overdue ? 'OVERDUE' : 'PENDING',
+    status: overdue
+      ? 'OVERDUE'
+      : cycles.length > 0 && unpaid.length === 0
+        ? 'PAID'
+        : 'PENDING',
     monthlyFee,
     oldestUnpaid,
     currentCycle,

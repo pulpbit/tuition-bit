@@ -4,10 +4,20 @@ import { useAuth } from '@clerk/clerk-react';
 import {
   ArrowLeft, MessageCircle, Pencil, Plus, Banknote, CreditCard, CheckCircle2,
   CalendarClock, Wallet, BellRing, Loader2, AlertTriangle, X, Users,
-  CalendarDays, ArrowRight, Archive, RotateCcw, LogOut, ChevronRight, GraduationCap,
+  CalendarDays, Archive, RotateCcw, LogOut, ChevronRight, GraduationCap,
 } from 'lucide-react';
 import { API_URL } from '../lib/api';
-import { inr, formatDate, monthLabel } from '../lib/format';
+import {
+  inr,
+  formatDate,
+  monthLabel,
+  cycleLabel,
+  parseISODate,
+  indianMobileDigits,
+  formatWhatsApp,
+  whatsAppLinkNumber,
+} from '../lib/format';
+import { redirectWhatsAppMessage } from '../lib/whatsapp';
 import type { LedgerCycle, Payment, Reminder, Student } from '../types';
 
 const MODES = [
@@ -29,7 +39,7 @@ const REMINDER_TONE: Record<string, string> = {
   dismissed: 'border-ink-200 bg-ink-100 text-ink-600',
 };
 
-type LifecycleAction = 'leave' | 'left' | 'resume';
+type LifecycleAction = 'leave' | 'left' | 'resume' | 'billing-start';
 
 export default function StudentDetails() {
   const { id } = useParams();
@@ -49,11 +59,10 @@ export default function StudentDetails() {
   const [submitting, setSubmitting] = useState(false);
   const [voidingId, setVoidingId] = useState<string | null>(null);
   const [form, setForm] = useState({
-    amount: 0,
-    billing_month: '',
     payment_mode: 'Cash',
     notes: '',
   });
+  const [selectedCycles, setSelectedCycles] = useState<string[]>([]);
 
   const [lifecycle, setLifecycle] = useState<LifecycleAction | null>(null);
   const [lifecycleForm, setLifecycleForm] = useState({
@@ -103,23 +112,36 @@ export default function StudentDetails() {
   }, [fetchData]);
 
   const ledger = student?.ledger;
-  const unpaid = ledger?.unpaid ?? [];
   const unappliedIds = useMemo(
     () => new Set((ledger?.unappliedPayments ?? []).map((payment) => payment.id)),
     [ledger],
   );
 
-  const monthOptions = useMemo(() => {
+  const cycleOptions = useMemo(() => {
     const map = new Map<string, LedgerCycle>();
-    for (const cycle of unpaid) map.set(cycle.monthKey, cycle);
-    if (editingId) {
-      const payment = payments.find((item) => item.id === editingId);
-      const key = payment?.billing_month || payment?.billing_period;
-      const cycle = ledger?.cycles.find((item) => item.monthKey === key);
-      if (key && cycle) map.set(key, cycle);
+    // Include all unpaid cycles that have started (including current cycle)
+    for (const cycle of ledger?.unpaid ?? []) {
+      const start = parseISODate(cycle.periodStart)
+      if (start !== null && start <= new Date()) {
+        map.set(cycle.key, cycle)
+      }
     }
-    return [...map.values()].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-  }, [unpaid, ledger, editingId, payments]);
+    if (editingId) {
+      const payment = payments.find((item) => item.id === editingId)
+      const key = payment?.cycle_key || ''
+      const cycle = ledger?.cycles.find((item) => item.key === key)
+      if (key && cycle) map.set(key, cycle)
+    }
+    return [...map.values()].sort((a, b) => a.periodStart.localeCompare(b.periodStart))
+  }, [ledger, editingId, payments])
+
+  const paymentTotal = useMemo(
+    () => selectedCycles.reduce((sum, key) => {
+      const cycle = cycleOptions.find((item) => item.key === key);
+      return sum + Number(cycle?.fee || 0);
+    }, 0),
+    [selectedCycles, cycleOptions],
+  );
 
   const totals = useMemo(() => {
     const active = payments.filter((payment) => !payment.voided_at);
@@ -133,16 +155,15 @@ export default function StudentDetails() {
   }, [payments]);
 
   const openAdd = () => {
-    if (!student || monthOptions.length === 0) {
-      setActionError('There is no unpaid month to record right now.');
+    if (!student || cycleOptions.length === 0) {
+      setActionError('There is no unpaid cycle to record right now.');
       return;
     }
-    const first = monthOptions[0];
+    const oldest = cycleOptions[0];
     setEditingId(null);
     setFormError(null);
+    setSelectedCycles([oldest.key]);
     setForm({
-      amount: Number(first.fee) || 0,
-      billing_month: first.monthKey,
       payment_mode: 'Cash',
       notes: '',
     });
@@ -151,32 +172,30 @@ export default function StudentDetails() {
 
   const openEdit = (payment: Payment) => {
     if (!student) return;
-    const key = payment.billing_month || payment.billing_period;
-    const cycle = ledger?.cycles.find((item) => item.monthKey === key);
-    if (!cycle) {
+    const key = payment.cycle_key || '';
+    const cycle = ledger?.cycles.find((item) => item.key === key);
+    if (!key || !cycle) {
       setActionError(
-        'This payment falls outside a billable month, so it cannot be edited. Use Setup review to confirm the real start date if needed.',
+        'This payment is older history and is not attached to a billing cycle, so it cannot be edited.',
       );
       return;
     }
     setEditingId(payment.id);
     setFormError(null);
+    setSelectedCycles([key]);
     setForm({
-      amount: Number(cycle?.fee ?? payment.amount) || 0,
-      billing_month: key,
       payment_mode: payment.payment_mode || 'Cash',
       notes: payment.notes || '',
     });
     setModalOpen(true);
   };
 
-  const changeMonth = (monthKey: string) => {
-    const cycle = monthOptions.find((item) => item.monthKey === monthKey);
-    setForm((prev) => ({ ...prev, billing_month: monthKey, amount: Number(cycle?.fee ?? prev.amount) }));
-  };
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (selectedCycles.length === 0) {
+      setFormError('Choose at least one cycle.');
+      return;
+    }
     setSubmitting(true);
     setFormError(null);
     try {
@@ -186,7 +205,7 @@ export default function StudentDetails() {
         {
           method: editingId ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify(form),
+          body: JSON.stringify({ ...form, cycle_keys: selectedCycles, cycle_key: selectedCycles[0] }),
         },
       );
 
@@ -204,9 +223,13 @@ export default function StudentDetails() {
   };
 
   const handleVoid = async (payment: Payment) => {
+    const cycle = ledger?.cycles.find((item) => item.key === payment.cycle_key);
+    const label = cycle
+      ? cycleLabel(cycle.periodStart, cycle.periodEnd)
+      : `${inr(payment.amount)} payment`;
     if (
       !window.confirm(
-        `Void the ${inr(payment.amount)} payment for ${monthLabel(payment.billing_month || payment.billing_period, { long: true })}?\n\nThe row is kept for history, but the month becomes due again.`,
+        `Void the ${inr(payment.amount)} payment for ${label}?\n\nThe row is kept for history, but the cycle becomes due again.`,
       )
     ) {
       return;
@@ -230,6 +253,7 @@ export default function StudentDetails() {
   };
 
   const sendReminder = async () => {
+    const whatsappWindow = window.open('about:blank', '_blank');
     setReminderBusy(true);
     setActionError(null);
     setNotice(null);
@@ -241,9 +265,17 @@ export default function StudentDetails() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not create a reminder.');
-      setNotice(`Reminder R${data.reminder_number} created. Open the Reminders page to send it on WhatsApp.`);
+      const opened = redirectWhatsAppMessage(whatsappWindow, data.whatsapp || '', data.message || '');
+      setNotice(
+        !data.whatsapp
+          ? `Reminder R${data.reminder_number} created, but no WhatsApp number is saved for this family.`
+          : opened
+            ? `Reminder R${data.reminder_number} opened in WhatsApp. Review and send it there.`
+            : 'Reminder created, but the WhatsApp window was blocked. Allow popups and try again.',
+      );
       await fetchData();
     } catch (err) {
+      whatsappWindow?.close();
       setActionError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
       setReminderBusy(false);
@@ -266,6 +298,19 @@ export default function StudentDetails() {
     setActionError(null);
     try {
       const token = await getToken();
+      if (lifecycle === 'billing-start') {
+        const res = await fetch(`${API_URL}/api/students/${id}/billing-start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ start_date: lifecycleForm.date, monthly_fee: lifecycleForm.monthly_fee }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not set the billing start.');
+        setNotice(data.message || 'Billing start set.');
+        setLifecycle(null);
+        await fetchData();
+        return;
+      }
       const path = lifecycle === 'leave' ? 'leave' : lifecycle === 'left' ? 'left' : 'resume';
       const body = lifecycle === 'resume'
         ? { start_date: lifecycleForm.date, monthly_fee: lifecycleForm.monthly_fee }
@@ -311,7 +356,9 @@ export default function StudentDetails() {
     );
   }
 
-  const whatsApp = String(student.whatsapp || '').replace(/\D/g, '');
+  const whatsApp = indianMobileDigits(String(student.whatsapp || ''));
+  const whatsAppDisplay = formatWhatsApp(String(student.whatsapp || ''));
+  const whatsAppNumber = whatsAppLinkNumber(String(student.whatsapp || ''));
   const active = student.accountStatus === 'active';
   const accountLabel = (student.accountStatus || 'active').replace('_', ' ');
   const activeMembers = (student.members || []).filter((member) => member.status === 'active');
@@ -388,8 +435,11 @@ export default function StudentDetails() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <button onClick={openAdd} disabled={(ledger?.totalDue ?? 0) <= 0} className="btn btn-primary">
+              <button onClick={openAdd} disabled={cycleOptions.length === 0} className="btn btn-primary" title={cycleOptions.length === 0 ? 'No started, unpaid cycle to record yet' : 'Record a cycle payment'}>
                 <Plus className="h-4 w-4" /> Record fee
+              </button>
+              <button onClick={() => openLifecycle('billing-start')} className="btn btn-secondary">
+                <CalendarDays className="h-4 w-4" /> Billing start
               </button>
               {active ? (
                 <>
@@ -491,7 +541,7 @@ export default function StudentDetails() {
                   <p className="font-semibold text-ink-800">No payments recorded</p>
                   <p className="mt-1 text-sm text-ink-500">Record the first monthly fee to get started.</p>
                 </div>
-                <button onClick={openAdd} disabled={(ledger?.totalDue ?? 0) <= 0} className="btn btn-primary mt-1">
+                <button onClick={openAdd} disabled={cycleOptions.length === 0} className="btn btn-primary mt-1">
                   <Plus className="h-4 w-4" /> Record fee
                 </button>
               </div>
@@ -614,34 +664,41 @@ export default function StudentDetails() {
             )}
           </section>
 
-          {/* Enrollment timeline */}
+          {/* Billing timeline */}
           <section className="card overflow-hidden">
             <div className="border-b border-ink-100 px-5 py-4">
               <h3 className="text-base font-bold text-ink-900">Billing timeline</h3>
-              <p className="text-sm text-ink-500">Each block bills only the months it covers. Gaps are not billed.</p>
+              <p className="text-sm text-ink-500">Each billing cycle runs from the joining date through the day before the next cycle.</p>
             </div>
             <ul className="divide-y divide-ink-100">
-              {(student.enrollments || []).map((enrollment) => (
-                <li key={enrollment.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+              {(ledger?.cycles || []).map((cycle) => (
+                <li key={cycle.key} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
                   <div>
                     <p className="flex items-center gap-2 text-sm font-semibold text-ink-900">
                       <CalendarDays className="h-4 w-4 text-ink-400" />
-                      {formatDate(enrollment.start_date)}
-                      <ArrowRight className="h-3.5 w-3.5 text-ink-300" />
-                      {enrollment.end_date ? formatDate(enrollment.end_date) : 'Ongoing'}
+                      {cycleLabel(cycle.periodStart, cycle.periodEnd)}
                     </p>
                     <p className="mt-0.5 text-xs text-ink-500">
-                      {inr(enrollment.monthly_fee)}/month · {enrollment.class_snapshot || '—'}
-                      {enrollment.end_reason ? ` · ${enrollment.end_reason}` : ''}
+                      {inr(cycle.fee)}/month
+                      {cycle.previous ? ' · previous billing period' : ''}
                     </p>
                   </div>
-                  {enrollment.review_status === 'needs_review' && (
-                    <span className="badge border-amber-200 bg-amber-50 text-amber-700">
-                      <AlertTriangle className="h-3 w-3" /> Needs review
-                    </span>
-                  )}
+                  <span className={`badge ${
+                    cycle.paid
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : cycle.due
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : cycle.current
+                          ? 'border-amber-200 bg-amber-50 text-amber-700'
+                          : 'border-ink-200 bg-ink-50 text-ink-600'
+                  }`}>
+                    {cycle.paid ? 'Paid' : cycle.due ? 'Due' : cycle.current ? 'Current' : 'Upcoming'}
+                  </span>
                 </li>
               ))}
+              {(!ledger || ledger.cycles.length === 0) && (
+                <li className="px-5 py-4 text-sm text-ink-500">No billing cycles have started yet.</li>
+              )}
             </ul>
           </section>
 
@@ -697,9 +754,9 @@ export default function StudentDetails() {
                     </p>
                   )}
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {ledger.unpaid.map((cycle) => (
-                      <span key={cycle.monthKey} className="badge border-rose-200 bg-white text-rose-700">
-                        {monthLabel(cycle.monthKey)}
+                    {ledger.dueCycles.map((cycle) => (
+                      <span key={cycle.key} className="badge border-rose-200 bg-white text-rose-700">
+                        {cycleLabel(cycle.periodStart, cycle.periodEnd)}
                       </span>
                     ))}
                   </div>
@@ -713,8 +770,14 @@ export default function StudentDetails() {
                   <CheckCircle2 className="h-5 w-5" />
                 </span>
                 <div>
-                  <p className="font-bold text-emerald-900">Fully paid</p>
-                  <p className="mt-0.5 text-sm text-emerald-700">All dues are cleared for this account.</p>
+                  <p className="font-bold text-emerald-900">
+                    {ledger?.currentCycle && !ledger.currentCycle.paid ? 'No fees due yet' : 'Fully paid'}
+                  </p>
+                  <p className="mt-0.5 text-sm text-emerald-700">
+                    {ledger?.currentCycle && !ledger.currentCycle.paid
+                      ? 'The current billing cycle is in progress.'
+                      : 'All dues are cleared for this account.'}
+                  </p>
                 </div>
               </div>
             </div>
@@ -738,7 +801,7 @@ export default function StudentDetails() {
 
           {whatsApp && (
             <a
-              href={`https://wa.me/${whatsApp}`}
+              href={`https://wa.me/${whatsAppNumber}`}
               target="_blank"
               rel="noreferrer noopener"
               className="card card-hover flex items-center gap-3 p-5"
@@ -748,7 +811,7 @@ export default function StudentDetails() {
               </span>
               <span className="min-w-0">
                 <span className="block font-semibold text-ink-900">Message on WhatsApp</span>
-                <span className="block truncate text-sm text-ink-500">+{whatsApp}</span>
+                <span className="block truncate text-sm text-ink-500">{whatsAppDisplay}</span>
               </span>
             </a>
           )}
@@ -759,12 +822,12 @@ export default function StudentDetails() {
                 <AlertTriangle className="h-4 w-4" /> Unapplied payments
               </p>
               <p className="mt-1 text-xs text-amber-800">
-                {ledger.unappliedPayments.length} payment(s) fall outside a billable month. They are kept safe and are not counted as dues or credit.
+                {ledger.unappliedPayments.length} payment(s) could not be matched to a billing cycle. They are kept safe and are not counted as dues or credit.
               </p>
               <ul className="mt-2 space-y-1 text-xs text-amber-900">
                 {ledger.unappliedPayments.map((payment) => (
                   <li key={payment.id}>
-                    {inr(payment.amount)} · {monthLabel(payment.billing_month || payment.billing_period)}
+                    {inr(payment.amount)} · paid {formatDate(payment.payment_date)}
                   </li>
                 ))}
               </ul>
@@ -800,35 +863,65 @@ export default function StudentDetails() {
               )}
 
               <div>
-                <label htmlFor="payment-period" className="label">Billing month</label>
-                <select
-                  id="payment-period"
-                  required
-                  value={form.billing_month}
-                  onChange={(event) => changeMonth(event.target.value)}
-                  className="input"
-                >
-                  {monthOptions.map((cycle) => (
-                    <option key={cycle.monthKey} value={cycle.monthKey}>
-                      {monthLabel(cycle.monthKey, { long: true })}
-                      {cycle.previous ? ' · previous due' : ''}
-                      {cycle.current ? ' · current' : ''}
-                      {` · ${inr(cycle.fee)}`}
-                    </option>
-                  ))}
-                </select>
+                <span className="label">Billing cycles</span>
+                <div className="space-y-2">
+                  {cycleOptions.map((cycle) => {
+                    const checked = selectedCycles.includes(cycle.key);
+                    return (
+                      <label
+                        key={cycle.key}
+                        className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border-2 px-3.5 py-3 text-sm transition-all ${
+                          checked ? 'border-brand-500 bg-brand-50' : 'border-ink-200 hover:border-ink-300'
+                        } ${editingId ? 'pointer-events-none opacity-70' : ''}`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => {
+                              const next = event.target.checked
+                                ? [...selectedCycles, cycle.key]
+                                : selectedCycles.filter((key) => key !== cycle.key);
+                              setSelectedCycles(next);
+                            }}
+                            className="h-4 w-4 rounded border-ink-300 text-brand-600"
+                          />
+                          <span>
+                            <span className="block font-semibold text-ink-900">
+                              {cycleLabel(cycle.periodStart, cycle.periodEnd)}
+                            </span>
+                            <span className="text-xs text-ink-500">
+                              {cycle.due ? 'Due' : cycle.current ? 'Current cycle' : 'Started'}
+                              {cycle.previous ? ' · previous' : ''}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="font-semibold text-ink-700 tabular">{inr(cycle.fee)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
                 <p className="mt-1.5 text-xs text-ink-400">
-                  Only started, unpaid months are listed. Future months cannot be paid in advance.
+                  Each cycle is recorded as its own payment. Only started cycles are listed; future cycles cannot be paid in advance.
                 </p>
               </div>
 
               <div>
-                <label htmlFor="payment-amount" className="label">Amount</label>
+                <span className="label">Amount</span>
                 <div className="relative">
                   <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-semibold text-ink-400">₹</span>
-                  <input id="payment-amount" readOnly value={form.amount} className="input pl-8 font-semibold text-ink-500" />
+                  <input
+                    readOnly
+                    value={paymentTotal}
+                    aria-label="Payment total"
+                    className="input pl-8 font-semibold text-ink-500"
+                  />
                 </div>
-                <p className="mt-1.5 text-xs text-ink-400">Fixed to the full fee of the selected month.</p>
+                <p className="mt-1.5 text-xs text-ink-400">
+                  {selectedCycles.length > 1
+                    ? `${selectedCycles.length} cycles × ${inr(ledger?.monthlyFee || student.monthly_fee)} monthly fee.`
+                    : 'Fixed to the full fee of the selected cycle.'}
+                </p>
               </div>
 
               <fieldset>
@@ -884,12 +977,20 @@ export default function StudentDetails() {
             <div className="flex items-center justify-between border-b border-ink-100 px-6 py-5">
               <div>
                 <h2 className="font-display text-lg font-bold text-ink-900">
-                  {lifecycle === 'leave' ? 'Mark on leave' : lifecycle === 'left' ? 'Mark as left' : 'Resume account'}
+                  {lifecycle === 'billing-start'
+                    ? 'Set billing start'
+                    : lifecycle === 'leave'
+                      ? 'Mark on leave'
+                      : lifecycle === 'left'
+                        ? 'Mark as left'
+                        : 'Resume account'}
                 </h2>
                 <p className="text-xs text-ink-500">
-                  {lifecycle === 'resume'
-                    ? 'A new billing block starts from this date.'
-                    : 'No new dues are created after this date. Previous dues stay tracked.'}
+                  {lifecycle === 'billing-start'
+                    ? 'Cycles run every month from this day, e.g. 24 Nov – 23 Dec, 24 Dec – 23 Jan.'
+                    : lifecycle === 'resume'
+                      ? 'A new billing block starts from this date.'
+                      : 'No new dues are created after this date. Previous dues stay tracked.'}
                 </p>
               </div>
               <button onClick={() => setLifecycle(null)} className="btn-icon -mr-2" aria-label="Close">
@@ -900,7 +1001,13 @@ export default function StudentDetails() {
             <div className="space-y-4 px-6 py-5">
               <div>
                 <label htmlFor="lifecycle-date" className="label">
-                  {lifecycle === 'resume' ? 'Resume date' : lifecycle === 'leave' ? 'Leave from' : 'Left on'}
+                  {lifecycle === 'billing-start'
+                    ? 'Billing start date'
+                    : lifecycle === 'resume'
+                      ? 'Resume date'
+                      : lifecycle === 'leave'
+                        ? 'Leave from'
+                        : 'Left on'}
                 </label>
                 <input
                   id="lifecycle-date"
@@ -924,7 +1031,7 @@ export default function StudentDetails() {
                 </div>
               )}
 
-              {lifecycle === 'resume' && (
+              {(lifecycle === 'resume' || lifecycle === 'billing-start') && (
                 <div>
                   <label htmlFor="resume-fee" className="label">Monthly fee</label>
                   <div className="relative">

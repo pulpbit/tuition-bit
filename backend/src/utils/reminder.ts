@@ -1,6 +1,6 @@
 import type { LedgerStudent } from '../lib/ledger'
 import { loadTutorLedger } from '../lib/ledger'
-import { daysBetween, formatMonthLabel, parseDate } from '../lib/dates'
+import { daysBetween, formatCycleRange, parseDate } from '../lib/dates'
 
 export function generateMessage(
   studentName: string,
@@ -40,11 +40,12 @@ export function generateMessage(
   ].join('\n')
 }
 
-/** A single message that lists every outstanding month for the account. */
+/** A single message that lists every outstanding cycle for the account. */
 export function generateAccountMessage(student: LedgerStudent): string {
   const ledger = student.ledger
-  const months = ledger.unpaid.map((cycle) => formatMonthLabel(cycle.monthKey)).join(', ')
-  const total = ledger.totalDue
+  const cycles = ledger.dueCycles.length > 0 ? ledger.dueCycles : ledger.payable
+  const ranges = cycles.map((cycle) => formatCycleRange(parseDate(cycle.periodStart)!, parseDate(cycle.periodEnd)!)).join(', ')
+  const total = ledger.totalDue || cycles.reduce((sum, cycle) => sum + cycle.fee, 0)
   const previous = ledger.previousDue
   const current = ledger.currentDue
 
@@ -57,7 +58,7 @@ export function generateAccountMessage(student: LedgerStudent): string {
     ``,
     `Fees are pending for *${student.name}*.`,
     ``,
-    `*Months:* ${months || '—'}`,
+    `*Period:* ${ranges || '—'}`,
     ...(split.length ? [`*${split.join(' · ')}*`] : []),
     `*Total due:* ₹${total}`,
     ``,
@@ -69,7 +70,7 @@ export function generateAccountMessage(student: LedgerStudent): string {
     ``,
     `${student.name} ki fees pending hai.`,
     ``,
-    `*Mahine:* ${months || '—'}`,
+    `*Period:* ${ranges || '—'}`,
     `*Total baaki:* ₹${total}`,
     ``,
     `Kripya jaldi payment karein. Agar payment ho chuka hai to is message ko ignore karein.`,
@@ -84,32 +85,34 @@ export interface CreatedReminder {
   message: string
   reminder_number: number
   billing_month: string
+  billing_cycle: string
   created_at: string
   status: string
 }
 
 /**
  * Create one reminder for an account. Reminders are unlimited and always count
- * up (R1, R2, R3...) for the current outstanding cycle.
+ * up (R1, R2, R3...) for the oldest outstanding cycle.
  */
 export async function createReminder(
   db: any,
   student: LedgerStudent,
   source: 'manual' | 'auto' = 'manual',
 ): Promise<CreatedReminder | null> {
-  const target = student.ledger.oldestUnpaid
+  const target = student.ledger.oldestUnpaid || student.ledger.currentCycle
   if (!target) return null
 
   const nextNumber = Number(student.reminder_count || 0) + 1
   const id = (globalThis as any).crypto.randomUUID()
   const message = generateAccountMessage(student)
   const whatsapp = String(student.whatsapp || '').replace(/\D/g, '')
+  const cycleLabel = formatCycleRange(parseDate(target.periodStart)!, parseDate(target.periodEnd)!)
 
   await db.prepare(
     `INSERT INTO fee_reminders
        (id, org_id, student_id, period_start, period_end, due_date, reminder_number,
-        status, message, student_name, whatsapp, monthly_fee, billing_month, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+        status, message, student_name, whatsapp, monthly_fee, billing_month, billing_cycle, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id,
     student.tutor_id,
@@ -122,7 +125,8 @@ export async function createReminder(
     student.name,
     whatsapp,
     target.fee,
-    target.monthKey,
+    target.key.slice(0, 7),
+    target.key,
     source,
   ).run()
 
@@ -137,24 +141,25 @@ export async function createReminder(
     whatsapp,
     message,
     reminder_number: nextNumber,
-    billing_month: target.monthKey,
+    billing_month: target.key.slice(0, 7),
+    billing_cycle: target.key,
     created_at: new Date().toISOString(),
     status: 'pending',
   }
 }
 
-/** Close pending reminders for a month once that month is actually paid. */
-export async function clearRemindersForMonth(
+/** Close pending reminders for a cycle once that cycle is actually paid. */
+export async function clearRemindersForCycle(
   db: any,
   orgId: string,
   studentId: string,
-  billingMonth: string,
+  cycleKey: string,
 ): Promise<void> {
   await db.prepare(
     `UPDATE fee_reminders
      SET status = 'cleared', cleared_at = CURRENT_TIMESTAMP
-     WHERE org_id = ? AND student_id = ? AND billing_month = ? AND status = 'pending'`,
-  ).bind(orgId, studentId, billingMonth).run()
+     WHERE org_id = ? AND student_id = ? AND billing_cycle = ? AND status = 'pending'`,
+  ).bind(orgId, studentId, cycleKey).run()
 }
 
 /** When every due is cleared the next reminder starts again at R1. */
@@ -178,8 +183,9 @@ function parseTimestamp(value: unknown): Date | null {
 }
 
 /**
- * Daily auto-nudge: at most two automatic reminders per unpaid month, and never
- * while a reminder is already pending. Manual reminders are unaffected.
+ * Daily auto-nudge: a reminder is created two days after a cycle ends if it is
+ * still unpaid. At most two automatic reminders per cycle, and never while one
+ * is already pending. Manual reminders are unaffected.
  */
 export async function checkAndCreateReminders(env: any): Promise<void> {
   const now = new Date()
@@ -193,9 +199,13 @@ export async function checkAndCreateReminders(env: any): Promise<void> {
 
     for (const student of students) {
       const ledger = student.ledger
-      if (!ledger.oldestUnpaid) continue
-      if (ledger.oldestUnpaid.status !== 'overdue') continue
+      const target = ledger.oldestUnpaid
+      if (!target || !target.due) continue
       if (student.reviewStatus === 'needs_review') continue
+
+      // Reminder starts two days after the cycle completes.
+      const cycleEnd = parseDate(target.periodEnd)
+      if (!cycleEnd || daysBetween(cycleEnd, now) < 2) continue
 
       const pending = await env.DB.prepare(
         `SELECT id FROM fee_reminders WHERE student_id = ? AND status = 'pending' LIMIT 1`,
@@ -204,17 +214,9 @@ export async function checkAndCreateReminders(env: any): Promise<void> {
 
       const autoCount = await env.DB.prepare(
         `SELECT COUNT(*) AS c FROM fee_reminders
-         WHERE student_id = ? AND billing_month = ? AND source = 'auto'`,
-      ).bind(student.id, ledger.oldestUnpaid.monthKey).first('c')
+         WHERE student_id = ? AND billing_cycle = ? AND source = 'auto'`,
+      ).bind(student.id, target.key).first('c')
       if (Number(autoCount || 0) >= 2) continue
-
-      const last = await env.DB.prepare(
-        `SELECT created_at FROM fee_reminders
-         WHERE student_id = ? ORDER BY created_at DESC LIMIT 1`,
-      ).bind(student.id).first()
-
-      const lastAt = parseTimestamp(last?.created_at)
-      if (lastAt && daysBetween(lastAt, now) < 2) continue
 
       await createReminder(env.DB, student, 'auto')
     }

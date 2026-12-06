@@ -5,7 +5,7 @@ import remindersRoute from './routes/reminders'
 import feedbackRoute from './routes/feedback'
 import { checkAndCreateReminders } from './utils/reminder'
 import {
-  clearRemindersForMonth,
+  clearRemindersForCycle,
   createReminder,
   resetReminderCounterIfClear,
 } from './utils/reminder'
@@ -15,9 +15,10 @@ import {
   ensureTutorLedgerData,
   loadStudentLedger,
   loadTutorLedger,
+  type LedgerCycle,
   type LedgerStudent,
 } from './lib/ledger'
-import { addDays, formatDate, parseDate, toMonthKey, todayISO, todayDate } from './lib/dates'
+import { addDays, formatCycleRange, formatDate, parseDate, toMonthKey, todayISO, todayDate } from './lib/dates'
 
 type Bindings = {
   DB: any
@@ -155,6 +156,20 @@ async function legacyFeeRows(db: any, tutorId: string): Promise<any[]> {
 /* Serialisation helpers                                              */
 /* ------------------------------------------------------------------ */
 
+function cycleSummary(cycle: { key: string; periodStart: string; periodEnd: string; fee: number; status: string; due: boolean }) {
+  const start = parseDate(cycle.periodStart)
+  const end = parseDate(cycle.periodEnd)
+  return {
+    key: cycle.key,
+    start: cycle.periodStart,
+    end: cycle.periodEnd,
+    label: start && end ? formatCycleRange(start, end) : cycle.key,
+    fee: cycle.fee,
+    status: cycle.status,
+    due: cycle.due,
+  }
+}
+
 function feeRow(student: LedgerStudent) {
   const ledger = student.ledger
   return {
@@ -164,6 +179,7 @@ function feeRow(student: LedgerStudent) {
     school: student.school,
     whatsapp: student.whatsapp,
     monthly_fee: ledger.monthlyFee || Number(student.monthly_fee || 0),
+    joining_date: student.joining_date,
     months_passed: ledger.monthsPassed,
     total_paid: ledger.totalPaid,
     paid_months: ledger.paidMonths,
@@ -172,7 +188,8 @@ function feeRow(student: LedgerStudent) {
     previous_due: ledger.previousDue,
     current_due: ledger.currentDue,
     due_amount: ledger.totalDue,
-    oldest_due_month: ledger.oldestUnpaid?.monthKey ?? null,
+    oldest_due_cycle: ledger.oldestUnpaid ? cycleSummary(ledger.oldestUnpaid) : null,
+    current_cycle: ledger.currentCycle ? cycleSummary(ledger.currentCycle) : null,
     account_status: student.accountStatus,
     review_status: student.reviewStatus,
     member_count: student.members.length,
@@ -182,7 +199,7 @@ function feeRow(student: LedgerStudent) {
       class_name: member.class_name,
       status: member.status,
     })),
-    unpaid_months: ledger.unpaid.map((cycle) => cycle.monthKey),
+    unpaid_cycles: ledger.dueCycles.map(cycleSummary),
     reminder_count: Number(student.reminder_count || 0),
     last_reminder_at: student.last_reminder_at ?? null,
   }
@@ -370,7 +387,7 @@ api.put('/students/:id', async (c) => {
 
   if (activeEnrollment && newFee !== Number(activeEnrollment.monthly_fee)) {
     // A negotiated fee change applies from the next cycle. Close the old block
-    // yesterday and start a new one today so past months keep their old fee.
+    // yesterday and start a new one today so past cycles keep their old fee.
     const today = todayDate()
     const yesterday = formatDate(addDays(today, -1))
     await c.env.DB.prepare(
@@ -389,6 +406,56 @@ api.put('/students/:id', async (c) => {
   }
 
   return c.json({ message: 'Student updated successfully' })
+})
+
+/**
+ * Set a family's billing start date. This is the anchor for every cycle
+ * (24 Nov -> 24 Dec -> 24 Jan), so changing it starts a fresh billing block
+ * from that date. Old payments stay on record but are not attached to any
+ * cycle, so they do not settle the new cycles.
+ */
+api.post('/students/:id/billing-start', async (c) => {
+  const tutorId = tutorOf(c)
+  const id = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
+
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const startDate = String(body.start_date || '').slice(0, 10)
+  const start = parseDate(startDate)
+  if (!start) return c.json({ error: 'A valid billing start date is required.' }, 400)
+
+  const fee = Number(body.monthly_fee ?? student.ledger.monthlyFee ?? student.monthly_fee ?? 0)
+  if (!fee || fee <= 0) return c.json({ error: 'A monthly fee is required.' }, 400)
+
+  // Close every open block, then open one from the new date. Closing first
+  // keeps the "one active enrollment" rule intact.
+  const today = todayDate()
+  const endDate = start <= today
+    ? formatDate(addDays(start, -1))
+    : formatDate(today)
+  await c.env.DB.prepare(
+    `UPDATE student_enrollments
+     SET end_date = ?, end_reason = 'closed', updated_at = CURRENT_TIMESTAMP
+     WHERE student_id = ? AND end_date IS NULL`,
+  ).bind(endDate, id).run()
+
+  await c.env.DB.prepare(
+    `INSERT INTO student_enrollments
+       (id, student_id, start_date, monthly_fee, class_snapshot, review_status, notes)
+     VALUES (?, ?, ?, ?, ?, 'confirmed', 'Billing start set')`,
+  ).bind(newId(), id, startDate, fee, displayClassName(student)).run()
+
+  await c.env.DB.prepare(
+    `UPDATE students SET monthly_fee = ?, joining_date = ?, status = 'active', archived_at = NULL WHERE id = ? AND tutor_id = ?`,
+  ).bind(fee, startDate, id, tutorId).run()
+
+  const refreshed = await loadStudentLedger(c.env.DB, tutorId, id)
+  return c.json({
+    message: `Billing now starts ${startDate}. Cycles run every month from this day.`,
+    ledger: refreshed?.ledger,
+  })
 })
 
 api.delete('/students/:id', async (c) => {
@@ -449,17 +516,22 @@ api.post('/students/:id/payments', async (c) => {
   const student = await loadStudentLedger(c.env.DB, tutorId, studentId)
   if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  const requestedMonth = toMonthKey(body.billing_month || body.billing_period, body.payment_date)
-  if (!requestedMonth) return c.json({ error: 'Billing month is required' }, 400)
+  const requestedKeys = Array.isArray(body.cycle_keys)
+    ? body.cycle_keys.map((key: unknown) => String(key).slice(0, 10))
+    : [String(body.cycle_key || '').slice(0, 10)].filter(Boolean)
+  if (requestedKeys.length === 0) return c.json({ error: 'Choose at least one billing cycle.' }, 400)
 
-  const cycle = student.ledger.cycles.find((item) => item.monthKey === requestedMonth)
-  if (!cycle) {
-    return c.json({
-      error: `No billable cycle exists for ${requestedMonth}. The account was not enrolled that month.`,
-    }, 400)
-  }
-  if (cycle.paid) {
-    return c.json({ error: `A payment is already recorded for ${requestedMonth}.` }, 409)
+  const cycles: Array<{ key: string; cycle: LedgerCycle | undefined }> = requestedKeys.map((key: string) => {
+    const cycle = student.ledger.cycles.find((item) => item.key === key)
+    return { key, cycle }
+  })
+  for (const { key, cycle } of cycles) {
+    if (!cycle) {
+      return c.json({ error: `No billing cycle starts on ${key} for this account.` }, 400)
+    }
+    if (cycle.paid) {
+      return c.json({ error: `A payment is already recorded for ${key}.` }, 409)
+    }
   }
 
   const paymentMode = String(body.payment_mode || 'Cash').trim()
@@ -467,34 +539,39 @@ api.post('/students/:id/payments', async (c) => {
     return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
   }
 
-  const amount = Number(body.amount)
-  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
-  if (amount !== Number(cycle.fee)) {
-    return c.json({
-      error: `This month's fee is ₹${cycle.fee}. Partial or extra payments are not allowed.`,
-    }, 400)
-  }
-
-  const paymentId = newId()
   const paymentDate = body.payment_date
     ? String(body.payment_date).slice(0, 10)
-    : new Date().toISOString()
+    : todayISO()
 
-  await c.env.DB.prepare(
-    `INSERT INTO payments
-       (id, student_id, amount, payment_date, billing_period, billing_month, payment_mode, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(
-    paymentId, studentId, amount, paymentDate, requestedMonth, requestedMonth,
-    paymentMode, body.notes || '',
-  ).run()
+  const statements = []
+  for (const { key, cycle } of cycles) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO payments
+           (id, student_id, amount, payment_date, billing_period, billing_month, cycle_key, payment_mode, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        newId(), studentId, Number(cycle!.fee), paymentDate, key, key.slice(0, 7),
+        key, paymentMode, body.notes || '',
+      ),
+    )
+  }
+  await c.env.DB.batch(statements)
 
-  await clearRemindersForMonth(c.env.DB, orgId, studentId, requestedMonth)
+  for (const { key } of cycles) {
+    await clearRemindersForCycle(c.env.DB, orgId, studentId, key)
+  }
 
   const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, studentId))
   await resetReminderCounterIfClear(c.env.DB, studentId, refreshed.totalDue)
 
-  return c.json({ id: paymentId, message: 'Payment recorded successfully' })
+  return c.json({
+    message: cycles.length === 1
+      ? 'Payment recorded successfully'
+      : `${cycles.length} cycle payments recorded successfully`,
+    count: cycles.length,
+    total: cycles.reduce((sum: number, entry) => sum + Number(entry.cycle!.fee), 0),
+  })
 })
 
 async function activePayments(db: any, studentId: string) {
@@ -519,15 +596,15 @@ api.put('/payments/:id', async (c) => {
   const student = await loadStudentLedger(c.env.DB, tutorId, payment.student_id)
   if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  const requestedMonth = toMonthKey(body.billing_month || body.billing_period, payment.payment_date)
-  if (!requestedMonth) return c.json({ error: 'Billing month is required' }, 400)
+  const requestedKey = String(body.cycle_key || payment.cycle_key || '').slice(0, 10)
+  if (!requestedKey) return c.json({ error: 'Choose a billing cycle.' }, 400)
 
-  const cycle = student.ledger.cycles.find((item) => item.monthKey === requestedMonth)
+  const cycle = student.ledger.cycles.find((item) => item.key === requestedKey)
   if (!cycle) {
-    return c.json({ error: `No billable cycle exists for ${requestedMonth}.` }, 400)
+    return c.json({ error: `No billing cycle starts on ${requestedKey}.` }, 400)
   }
   if (cycle.paid && cycle.paymentId !== paymentId) {
-    return c.json({ error: `A payment is already recorded for ${requestedMonth}.` }, 409)
+    return c.json({ error: `A payment is already recorded for ${requestedKey}.` }, 409)
   }
 
   const paymentMode = String(body.payment_mode || 'Cash').trim()
@@ -535,19 +612,16 @@ api.put('/payments/:id', async (c) => {
     return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
   }
 
-  const amount = Number(body.amount)
-  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
-  if (amount !== Number(cycle.fee)) {
-    return c.json({ error: `This month's fee is ₹${cycle.fee}.` }, 400)
-  }
-
   await c.env.DB.prepare(
     `UPDATE payments
-     SET amount = ?, billing_period = ?, billing_month = ?, payment_mode = ?, notes = ?
+     SET amount = ?, billing_period = ?, billing_month = ?, cycle_key = ?, payment_mode = ?, notes = ?
      WHERE id = ?`,
-  ).bind(amount, requestedMonth, requestedMonth, paymentMode, body.notes || '', paymentId).run()
+  ).bind(
+    Number(cycle.fee), requestedKey, requestedKey.slice(0, 7), requestedKey,
+    paymentMode, body.notes || '', paymentId,
+  ).run()
 
-  await clearRemindersForMonth(c.env.DB, orgId, payment.student_id, requestedMonth)
+  await clearRemindersForCycle(c.env.DB, orgId, payment.student_id, requestedKey)
   const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, payment.student_id))
   await resetReminderCounterIfClear(c.env.DB, payment.student_id, refreshed.totalDue)
 

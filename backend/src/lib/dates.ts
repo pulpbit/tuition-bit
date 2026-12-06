@@ -103,6 +103,36 @@ export function monthStart(monthKey: string): Date | null {
   return parseDate(`${monthKey}-01`)
 }
 
+/**
+ * Advance `months` cycles while keeping the original day of the month.
+ *
+ * A family that starts on the 24th stays on the 24th: 24 Nov -> 24 Dec -> 24 Jan.
+ * When the target month is shorter than the anchor day (the 31st in February)
+ * the boundary lands on that month's last day, then returns to the 31st in the
+ * next month that has one.
+ */
+export function addAnchoredMonths(start: Date, months: number): Date {
+  const anchorDay = start.getDate()
+  const shifted = new Date(start.getFullYear(), start.getMonth() + months, 1)
+  const lastDay = new Date(shifted.getFullYear(), shifted.getMonth() + 1, 0).getDate()
+  shifted.setDate(Math.min(anchorDay, lastDay))
+  return shifted
+}
+
+/** `2026-11-24` -> `24 Nov 2026`, for cycle labels. */
+export function formatDayMonth(date: Date): string {
+  return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/** `30 Nov – 29 Dec` (same year omitted on the first side when unambiguous). */
+export function formatCycleRange(start: Date, end: Date): string {
+  const sameYear = start.getFullYear() === end.getFullYear()
+  const startLabel = sameYear
+    ? start.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+    : formatDayMonth(start)
+  return `${startLabel} – ${formatDayMonth(end)}`
+}
+
 export function daysBetween(a: Date, b: Date): number {
   const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())
   const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate())

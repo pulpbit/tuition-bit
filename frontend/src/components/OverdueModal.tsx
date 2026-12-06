@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { X, BellRing, Loader2, AlertTriangle, CheckCircle2, Send } from 'lucide-react';
 import { API_URL } from '../lib/api';
-import { inr, monthLabel } from '../lib/format';
+import { inr } from '../lib/format';
+import { redirectWhatsAppMessage } from '../lib/whatsapp';
 import type { FeeRow } from '../types';
 
 interface OverdueModalProps {
@@ -22,6 +23,7 @@ export default function OverdueModal({ rows, token, onClose, onChanged, loading,
   const [error, setError] = useState<string | null>(null);
 
   const remind = async (row: FeeRow, openWhatsApp: boolean) => {
+    const whatsappWindow = openWhatsApp ? window.open('about:blank', '_blank') : null;
     setBusyId(row.student_id);
     setError(null);
     try {
@@ -32,11 +34,17 @@ export default function OverdueModal({ rows, token, onClose, onChanged, loading,
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not create a reminder.');
       setCreated((prev) => ({ ...prev, [row.student_id]: Number(data.reminder_number || 1) }));
-      if (openWhatsApp && data.whatsapp) {
-        window.open(`https://wa.me/${String(data.whatsapp).replace(/\D/g, '')}?text=${encodeURIComponent(data.message)}`, '_blank');
+      if (openWhatsApp) {
+        if (!data.whatsapp) {
+          whatsappWindow?.close();
+          setError('Reminder created, but no WhatsApp number is saved for this family.');
+        } else if (!redirectWhatsAppMessage(whatsappWindow, data.whatsapp, data.message || '')) {
+          setError('Reminder created, but the WhatsApp window was blocked. Allow popups and try again.');
+        }
       }
       onChanged();
     } catch (err) {
+      whatsappWindow?.close();
       setError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
       setBusyId(null);
@@ -125,9 +133,9 @@ export default function OverdueModal({ rows, token, onClose, onChanged, loading,
                       {row.account_status !== 'active' ? ` · ${row.account_status.replace('_', ' ')}` : ''}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      {row.unpaid_months.map((month) => (
-                        <span key={month} className="badge border-rose-200 bg-rose-50 text-rose-700">
-                          {monthLabel(month)}
+                      {row.unpaid_cycles.map((cycle) => (
+                        <span key={cycle.key} className="badge border-rose-200 bg-rose-50 text-rose-700">
+                          {cycle.label}
                         </span>
                       ))}
                     </div>

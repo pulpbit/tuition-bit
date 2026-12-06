@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../lib/api';
-import { inr, monthLabel } from '../lib/format';
+import { inr } from '../lib/format';
+import { redirectWhatsAppMessage } from '../lib/whatsapp';
 import type { AccountStatus, FeeRow, FeeStatus } from '../types';
 
 type Filter = 'ALL' | 'PAID' | 'PENDING' | 'OVERDUE';
@@ -98,6 +99,7 @@ export default function FeesList() {
   const totalCollected = fees.reduce((sum, f) => sum + Number(f.total_paid || 0), 0);
 
   const remind = async (row: FeeRow) => {
+    const whatsappWindow = window.open('about:blank', '_blank');
     setRemindingId(row.student_id);
     setError(null);
     try {
@@ -109,7 +111,14 @@ export default function FeesList() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not create a reminder.');
       setReminded((prev) => ({ ...prev, [row.student_id]: Number(data.reminder_number || 1) }));
+      if (!data.whatsapp) {
+        whatsappWindow?.close();
+        setError('Reminder created, but no WhatsApp number is saved for this family.');
+      } else if (!redirectWhatsAppMessage(whatsappWindow, data.whatsapp, data.message || '')) {
+        setError('Reminder created, but the WhatsApp window was blocked. Allow popups and try again.');
+      }
     } catch (err) {
+      whatsappWindow?.close();
       setError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
       setRemindingId(null);
@@ -282,9 +291,9 @@ export default function FeesList() {
                         <td className="font-medium text-emerald-700 tabular">{Math.floor(f.paid_months)}</td>
                         <td>
                           <span className="font-semibold text-rose-600 tabular">{f.pending_months}</span>
-                          {f.unpaid_months?.length > 0 && (
-                            <p className="mt-0.5 max-w-[11rem] truncate text-xs text-ink-400">
-                              {f.unpaid_months.map((month) => monthLabel(month)).join(', ')}
+                          {f.unpaid_cycles?.length > 0 && (
+                            <p className="mt-0.5 max-w-[13rem] truncate text-xs text-ink-400">
+                              {f.unpaid_cycles.map((cycle) => cycle.label).join(', ')}
                             </p>
                           )}
                         </td>

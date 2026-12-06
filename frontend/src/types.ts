@@ -28,7 +28,7 @@ export interface Enrollment {
 }
 
 export interface LedgerCycle {
-  monthKey: string;
+  key: string;
   periodStart: string;
   periodEnd: string;
   dueDate: string;
@@ -38,13 +38,26 @@ export interface LedgerCycle {
   paymentId?: string;
   status: 'paid' | 'pending' | 'overdue';
   current: boolean;
+  /** True once the cycle has fully elapsed and the fee is outstanding. */
+  due: boolean;
   previous: boolean;
+}
+
+export interface CycleSummary {
+  key: string;
+  start: string;
+  end: string;
+  label: string;
+  fee: number;
+  status: string;
+  due: boolean;
 }
 
 export interface LedgerSummary {
   cycles: LedgerCycle[];
   unpaid: LedgerCycle[];
   payable: LedgerCycle[];
+  dueCycles: LedgerCycle[];
   previousDue: number;
   currentDue: number;
   totalDue: number;
@@ -88,9 +101,11 @@ export interface Payment {
   student_id: string;
   amount: number;
   payment_date: string;
-  /** Legacy rows may read "October 2026"; new rows are `YYYY-MM`. */
+  /** Legacy rows may read "October 2026"; new rows are the cycle start date. */
   billing_period: string;
   billing_month?: string | null;
+  /** Start date of the billing cycle this payment settles (`YYYY-MM-DD`). */
+  cycle_key?: string | null;
   payment_mode?: PaymentMode | null;
   notes?: string | null;
   voided_at?: string | null;
@@ -107,6 +122,7 @@ export interface FeeRow {
   school?: string;
   whatsapp?: string | null;
   monthly_fee: number;
+  joining_date: string;
   months_passed: number;
   total_paid: number;
   paid_months: number;
@@ -115,12 +131,13 @@ export interface FeeRow {
   previous_due: number;
   current_due: number;
   due_amount: number;
-  oldest_due_month: string | null;
+  oldest_due_cycle: CycleSummary | null;
+  current_cycle: CycleSummary | null;
   account_status: AccountStatus;
   review_status: 'confirmed' | 'needs_review';
   member_count: number;
   members: Array<{ id: string; name: string; class_name: string; status: MemberStatus }>;
-  unpaid_months: string[];
+  unpaid_cycles: CycleSummary[];
   reminder_count?: number;
   last_reminder_at?: string | null;
 }
