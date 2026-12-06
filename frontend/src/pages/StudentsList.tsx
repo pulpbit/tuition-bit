@@ -1,21 +1,44 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '@clerk/clerk-react';
-import { Plus, Search, Pencil, Trash2, Upload, Users, X, ArrowUpDown } from 'lucide-react';
+import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Archive, GraduationCap, AlertTriangle, ChevronRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { API_URL } from '../lib/api';
 import { inr, formatDate } from '../lib/format';
-import type { Student } from '../types';
+import type { AccountStatus, Student } from '../types';
 import StudentModal from '../components/StudentModal';
 import BulkImportModal from '../components/BulkImportModal';
 
 type SortKey = 'name' | 'monthly_fee' | 'joining_date';
+type Tab = 'all' | AccountStatus;
+
+const TABS: Array<{ key: Tab; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'active', label: 'Active' },
+  { key: 'on_leave', label: 'On leave' },
+  { key: 'left', label: 'Left' },
+];
+
+const STATUS_TONE: Record<AccountStatus, string> = {
+  active: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  on_leave: 'border-amber-200 bg-amber-50 text-amber-700',
+  left: 'border-ink-200 bg-ink-100 text-ink-600',
+};
+
+const MEMBER_TONE: Record<string, string> = {
+  active: 'border-ink-200 bg-white text-ink-700',
+  on_leave: 'border-amber-200 bg-amber-50 text-amber-700',
+  left: 'border-ink-200 bg-ink-100 text-ink-500',
+  graduated: 'border-sky-200 bg-sky-50 text-sky-700',
+};
 
 export default function StudentsList() {
   const { getToken } = useAuth();
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<Tab>('all');
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
+  const [archivingId, setArchivingId] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isBulkOpen, setIsBulkOpen] = useState(false);
@@ -28,7 +51,10 @@ export default function StudentsList() {
       const res = await fetch(`${API_URL}/api/students`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) setStudents(await res.json());
+      if (res.ok) {
+        const data = await res.json();
+        setStudents(Array.isArray(data) ? data : []);
+      }
     } catch (err) {
       console.error('Failed to fetch students', err);
     } finally {
@@ -40,15 +66,29 @@ export default function StudentsList() {
     fetchStudents();
   }, [fetchStudents]);
 
+  const counts = useMemo(() => ({
+    all: students.length,
+    active: students.filter((student) => (student.accountStatus || 'active') === 'active').length,
+    on_leave: students.filter((student) => student.accountStatus === 'on_leave').length,
+    left: students.filter((student) => student.accountStatus === 'left').length,
+  }), [students]);
+
+  const reviewCount = useMemo(
+    () => students.filter((student) => student.reviewStatus === 'needs_review').length,
+    [students],
+  );
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const filtered = q
-      ? students.filter((s) =>
-          [s.name, s.class_name, s.school, s.board, s.whatsapp]
-            .filter(Boolean)
-            .some((field) => field?.toLowerCase().includes(q)),
-        )
-      : students;
+    const filtered = students.filter((student) => {
+      const status = student.accountStatus || 'active';
+      if (tab !== 'all' && status !== tab) return false;
+      if (!q) return true;
+      return [student.name, student.class_name, student.school, student.board, student.whatsapp]
+        .concat((student.members || []).flatMap((member) => [member.name, member.class_name]))
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q));
+    });
 
     const dir = sort.dir === 'asc' ? 1 : -1;
     return [...filtered].sort((a, b) => {
@@ -56,9 +96,11 @@ export default function StudentsList() {
       if (sort.key === 'monthly_fee') return (Number(a.monthly_fee) - Number(b.monthly_fee)) * dir;
       return String(a.joining_date).localeCompare(String(b.joining_date)) * dir;
     });
-  }, [students, query, sort]);
+  }, [students, query, sort, tab]);
 
-  const monthlyRevenue = students.reduce((sum, s) => sum + Number(s.monthly_fee || 0), 0);
+  const monthlyRevenue = students
+    .filter((student) => (student.accountStatus || 'active') !== 'left')
+    .reduce((sum, student) => sum + Number(student.ledger?.monthlyFee || student.monthly_fee || 0), 0);
 
   const toggleSort = (key: SortKey) =>
     setSort((prev) => ({ key, dir: prev.key === key && prev.dir === 'asc' ? 'desc' : 'asc' }));
@@ -68,14 +110,15 @@ export default function StudentsList() {
     setIsModalOpen(true);
   };
 
-  const handleDeleteStudent = async (student: Student) => {
+  const handleArchiveStudent = async (student: Student) => {
     if (
       !window.confirm(
-        `Delete ${student.name}?\n\nThis also removes their payment history and attendance records. This cannot be undone.`,
+        `Archive ${student.name}?\n\nBilling stops and the account is hidden from active lists. All payments and reminders are kept.`,
       )
     ) {
       return;
     }
+    setArchivingId(student.id);
     try {
       const token = await getToken();
       const res = await fetch(`${API_URL}/api/students/${student.id}`, {
@@ -86,11 +129,13 @@ export default function StudentsList() {
         fetchStudents();
       } else {
         const data = await res.json().catch(() => ({}));
-        window.alert(data.error || 'Failed to delete student.');
+        window.alert(data.error || 'Failed to archive this student.');
       }
     } catch (err) {
       console.error(err);
       window.alert('Something went wrong. Please try again.');
+    } finally {
+      setArchivingId(null);
     }
   };
 
@@ -100,9 +145,7 @@ export default function StudentsList() {
       className="inline-flex items-center gap-1 transition-colors hover:text-ink-800"
     >
       {label}
-      <ArrowUpDown
-        className={`h-3 w-3 ${sort.key === sortKey ? 'opacity-100' : 'opacity-30'}`}
-      />
+      <ArrowUpDown className={`h-3 w-3 ${sort.key === sortKey ? 'opacity-100' : 'opacity-30'}`} />
     </button>
   );
 
@@ -114,10 +157,14 @@ export default function StudentsList() {
           <p className="page-subtitle">
             {loading
               ? 'Loading your enrollments...'
-              : `${students.length} student${students.length === 1 ? '' : 's'} · ${inr(monthlyRevenue)} expected per month`}
+              : `${counts.all} account${counts.all === 1 ? '' : 's'} · ${inr(monthlyRevenue)} expected per month`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/promotions" className="btn btn-secondary">
+            <GraduationCap className="h-4 w-4" />
+            <span className="hidden sm:inline">Promote</span>
+          </Link>
           <button onClick={() => setIsBulkOpen(true)} className="btn btn-secondary">
             <Upload className="h-4 w-4" />
             <span className="hidden sm:inline">Bulk import</span>
@@ -134,16 +181,54 @@ export default function StudentsList() {
         </div>
       </div>
 
+      {reviewCount > 0 && (
+        <Link
+          to="/setup/review"
+          className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-amber-900 transition-colors hover:bg-amber-100/70"
+        >
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700">
+            <AlertTriangle className="h-4 w-4" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">
+              {reviewCount} account{reviewCount === 1 ? '' : 's'} need a quick history review
+            </span>
+            <span className="mt-0.5 block text-sm text-amber-800/80">
+              Payments or reminders exist before the current joining date. Confirm the start or mark a leave.
+            </span>
+          </span>
+          <ChevronRight className="mt-1 h-4 w-4 shrink-0" />
+        </Link>
+      )}
+
       <div className="card overflow-hidden">
-        {/* Search */}
-        <div className="border-b border-ink-100 p-4">
-          <div className="relative max-w-sm">
+        <div className="flex flex-col gap-3 border-b border-ink-100 p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-2">
+            {TABS.map((item) => (
+              <button
+                key={item.key}
+                onClick={() => setTab(item.key)}
+                className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition-all ${
+                  tab === item.key
+                    ? 'bg-ink-900 text-white shadow-sm'
+                    : 'border border-ink-200 bg-white text-ink-600 hover:border-ink-300'
+                }`}
+              >
+                {item.label}
+                <span className={`ml-1.5 text-xs tabular ${tab === item.key ? 'text-ink-300' : 'text-ink-400'}`}>
+                  {counts[item.key]}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="relative max-w-sm lg:w-72">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-400" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by name, class, school..."
+              placeholder="Search name, class, school..."
               aria-label="Search students"
               className="input pl-10"
             />
@@ -179,15 +264,17 @@ export default function StudentsList() {
             </span>
             <div>
               <p className="font-semibold text-ink-800">
-                {query ? 'No matching students' : 'No students yet'}
+                {query ? 'No matching students' : 'No students here'}
               </p>
               <p className="mt-1 text-sm text-ink-500">
                 {query
                   ? `Nothing matches "${query}". Try a different search.`
-                  : 'Add your first student or import a list to get started.'}
+                  : tab === 'left'
+                    ? 'No archived or left accounts.'
+                    : 'Add your first student or import a list to get started.'}
               </p>
             </div>
-            {!query && (
+            {!query && tab !== 'left' && (
               <button onClick={() => setIsModalOpen(true)} className="btn btn-primary mt-1">
                 <Plus className="h-4 w-4" /> Add student
               </button>
@@ -201,102 +288,135 @@ export default function StudentsList() {
                 <thead className="table-head">
                   <tr>
                     <th><SortButton label="Student" sortKey="name" /></th>
-                    <th>Class</th>
+                    <th>Children</th>
+                    <th>Status</th>
                     <th><SortButton label="Monthly fee" sortKey="monthly_fee" /></th>
                     <th><SortButton label="Joined" sortKey="joining_date" /></th>
                     <th className="pr-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {visible.map((student) => (
-                    <tr key={student.id} className="table-row">
-                      <td>
-                        <Link
-                          to={`/students/${student.id}`}
-                          className="group/name inline-flex items-center gap-3"
-                        >
-                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
-                            {student.name?.charAt(0).toUpperCase()}
-                          </span>
-                          <span className="min-w-0">
-                            <span className="block truncate font-semibold text-ink-900 group-hover/name:text-brand-700">
-                              {student.name}
+                  {visible.map((student) => {
+                    const status = (student.accountStatus || 'active') as AccountStatus;
+                    return (
+                      <tr key={student.id} className="table-row">
+                        <td>
+                          <Link to={`/students/${student.id}`} className="group/name inline-flex items-center gap-3">
+                            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
+                              {student.name?.charAt(0).toUpperCase()}
                             </span>
-                            <span className="block truncate text-xs text-ink-500">{student.school}</span>
-                          </span>
-                        </Link>
-                      </td>
-                      <td>
-                        <span className="badge border-ink-200 bg-ink-50 text-ink-700">{student.class_name}</span>
-                      </td>
-                      <td className="font-semibold text-ink-900 tabular">{inr(student.monthly_fee)}</td>
-                      <td className="text-ink-500">{formatDate(student.joining_date)}</td>
-                      <td className="pr-5">
-                        <div className="flex justify-end gap-1">
-                          <button
-                            onClick={() => handleEditStudent(student)}
-                            className="btn-icon"
-                            aria-label={`Edit ${student.name}`}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteStudent(student)}
-                            className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                            aria-label={`Delete ${student.name}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            <span className="min-w-0">
+                              <span className="block truncate font-semibold text-ink-900 group-hover/name:text-brand-700">
+                                {student.name}
+                              </span>
+                              <span className="block truncate text-xs text-ink-500">{student.school}</span>
+                            </span>
+                          </Link>
+                        </td>
+                        <td>
+                          <div className="flex max-w-[15rem] flex-wrap gap-1">
+                            {(student.members || []).map((member) => (
+                              <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
+                                {member.name} · {member.class_name}
+                              </span>
+                            ))}
+                            {(!student.members || student.members.length === 0) && (
+                              <span className="badge border-ink-200 bg-ink-50 text-ink-700">{student.class_name}</span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="flex flex-col gap-1">
+                            <span className={`badge w-fit ${STATUS_TONE[status]}`}>{status.replace('_', ' ')}</span>
+                            {student.reviewStatus === 'needs_review' && (
+                              <span className="badge w-fit border-amber-200 bg-amber-50 text-amber-700">
+                                <AlertTriangle className="h-3 w-3" /> Review
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="font-semibold text-ink-900 tabular">
+                          {inr(student.ledger?.monthlyFee || student.monthly_fee)}
+                          {student.ledger && student.ledger.totalDue > 0 && (
+                            <p className="text-xs font-medium text-rose-600">{inr(student.ledger.totalDue)} due</p>
+                          )}
+                        </td>
+                        <td className="text-ink-500">{formatDate(student.joining_date)}</td>
+                        <td className="pr-5">
+                          <div className="flex justify-end gap-1">
+                            <button
+                              onClick={() => handleEditStudent(student)}
+                              className="btn-icon"
+                              aria-label={`Edit ${student.name}`}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              onClick={() => handleArchiveStudent(student)}
+                              disabled={archivingId === student.id}
+                              className="btn-icon hover:bg-rose-50 hover:text-rose-600"
+                              aria-label={`Archive ${student.name}`}
+                              title="Archive (history is kept)"
+                            >
+                              <Archive className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile cards */}
             <ul className="divide-y divide-ink-100 md:hidden">
-              {visible.map((student) => (
-                <li key={student.id} className="p-4">
-                  <div className="flex items-start gap-3">
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
-                      {student.name?.charAt(0).toUpperCase()}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        to={`/students/${student.id}`}
-                        className="block truncate font-semibold text-ink-900"
-                      >
-                        {student.name}
-                      </Link>
-                      <p className="truncate text-xs text-ink-500">
-                        {student.class_name} · {student.school}
-                      </p>
-                      <p className="mt-1.5 text-sm font-semibold text-ink-900 tabular">
-                        {inr(student.monthly_fee)}
-                        <span className="ml-1 font-normal text-ink-400">/month</span>
-                      </p>
+              {visible.map((student) => {
+                const status = (student.accountStatus || 'active') as AccountStatus;
+                return (
+                  <li key={student.id} className="p-4">
+                    <div className="flex items-start gap-3">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
+                        {student.name?.charAt(0).toUpperCase()}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <Link to={`/students/${student.id}`} className="block truncate font-semibold text-ink-900">
+                          {student.name}
+                        </Link>
+                        <p className="truncate text-xs text-ink-500">{student.school}</p>
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          <span className={`badge ${STATUS_TONE[status]}`}>{status.replace('_', ' ')}</span>
+                          {(student.members || []).slice(0, 3).map((member) => (
+                            <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
+                              {member.name} · {member.class_name}
+                            </span>
+                          ))}
+                        </div>
+                        <p className="mt-1.5 text-sm font-semibold text-ink-900 tabular">
+                          {inr(student.ledger?.monthlyFee || student.monthly_fee)}
+                          <span className="ml-1 font-normal text-ink-400">/month</span>
+                          {student.ledger && student.ledger.totalDue > 0 && (
+                            <span className="ml-2 font-medium text-rose-600">{inr(student.ledger.totalDue)} due</span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        <button onClick={() => handleEditStudent(student)} className="btn-icon" aria-label={`Edit ${student.name}`}>
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          onClick={() => handleArchiveStudent(student)}
+                          disabled={archivingId === student.id}
+                          className="btn-icon hover:bg-rose-50 hover:text-rose-600"
+                          aria-label={`Archive ${student.name}`}
+                        >
+                          <Archive className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        onClick={() => handleEditStudent(student)}
-                        className="btn-icon"
-                        aria-label={`Edit ${student.name}`}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteStudent(student)}
-                        className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                        aria-label={`Delete ${student.name}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </>
         )}

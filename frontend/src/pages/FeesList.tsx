@@ -3,11 +3,12 @@ import { useAuth } from '@clerk/clerk-react';
 import { Link } from 'react-router-dom';
 import {
   CheckCircle2, Clock, AlertCircle, IndianRupee, Search, X, ChevronRight,
+  BellRing, Loader2, Users, AlertTriangle,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../lib/api';
-import { inr } from '../lib/format';
-import type { FeeRow, FeeStatus } from '../types';
+import { inr, monthLabel } from '../lib/format';
+import type { AccountStatus, FeeRow, FeeStatus } from '../types';
 
 type Filter = 'ALL' | 'PAID' | 'PENDING' | 'OVERDUE';
 
@@ -29,6 +30,12 @@ const STATUS: Record<FeeStatus, { label: string; classes: string; icon: LucideIc
   },
 };
 
+const ACCOUNT: Record<AccountStatus, { label: string; classes: string }> = {
+  active: { label: 'Active', classes: 'border-emerald-200 bg-emerald-50 text-emerald-700' },
+  on_leave: { label: 'On leave', classes: 'border-amber-200 bg-amber-50 text-amber-700' },
+  left: { label: 'Left', classes: 'border-ink-200 bg-ink-100 text-ink-600' },
+};
+
 const FILTERS: { key: Filter; label: string }[] = [
   { key: 'ALL', label: 'All' },
   { key: 'OVERDUE', label: 'Overdue' },
@@ -42,6 +49,9 @@ export default function FeesList() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<Filter>('ALL');
   const [query, setQuery] = useState('');
+  const [remindingId, setRemindingId] = useState<string | null>(null);
+  const [reminded, setReminded] = useState<Record<string, number>>({});
+  const [error, setError] = useState<string | null>(null);
 
   const fetchFees = useCallback(async () => {
     setLoading(true);
@@ -76,13 +86,35 @@ export default function FeesList() {
     const q = query.trim().toLowerCase();
     return fees.filter((f) => {
       const matchesStatus = filter === 'ALL' || f.status === filter;
-      const matchesQuery = !q || f.name?.toLowerCase().includes(q) || f.class_name?.toLowerCase().includes(q);
+      const matchesQuery = !q
+        || f.name?.toLowerCase().includes(q)
+        || f.class_name?.toLowerCase().includes(q)
+        || f.members?.some((member) => member.name.toLowerCase().includes(q));
       return matchesStatus && matchesQuery;
     });
   }, [fees, filter, query]);
 
-  const totalDue = fees.reduce((sum, f) => sum + f.pending_months * f.monthly_fee, 0);
+  const totalDue = fees.reduce((sum, f) => sum + Number(f.due_amount || 0), 0);
   const totalCollected = fees.reduce((sum, f) => sum + Number(f.total_paid || 0), 0);
+
+  const remind = async (row: FeeRow) => {
+    setRemindingId(row.student_id);
+    setError(null);
+    try {
+      const token = await getToken();
+      const res = await fetch(`${API_URL}/api/students/${row.student_id}/reminders`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not create a reminder.');
+      setReminded((prev) => ({ ...prev, [row.student_id]: Number(data.reminder_number || 1) }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+    } finally {
+      setRemindingId(null);
+    }
+  };
 
   return (
     <div className="page">
@@ -90,6 +122,12 @@ export default function FeesList() {
         <h2 className="page-title">Fees &amp; Payments</h2>
         <p className="page-subtitle">Track fee status for every enrolled student.</p>
       </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+          {error}
+        </div>
+      )}
 
       {/* Summary */}
       <section className="grid gap-4 sm:grid-cols-3">
@@ -202,17 +240,18 @@ export default function FeesList() {
                   <tr>
                     <th>Student</th>
                     <th>Monthly fee</th>
-                    <th>Paid months</th>
-                    <th>Months due</th>
-                    <th>Total paid</th>
+                    <th>Paid</th>
+                    <th>Due months</th>
+                    <th>Due amount</th>
                     <th>Status</th>
-                    <th className="pr-5 text-right">Action</th>
+                    <th className="pr-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visible.map((f) => {
                     const info = STATUS[f.status] ?? STATUS.PENDING;
                     const Icon = info.icon;
+                    const account = ACCOUNT[f.account_status] ?? ACCOUNT.active;
                     return (
                       <tr key={f.student_id} className="table-row">
                         <td>
@@ -222,25 +261,71 @@ export default function FeesList() {
                           >
                             {f.name}
                           </Link>
-                          <p className="text-xs text-ink-500">{f.class_name}</p>
+                          <p className="flex items-center gap-1 text-xs text-ink-500">
+                            {f.class_name}
+                            {(f.member_count || 0) > 1 && (
+                              <span className="inline-flex items-center gap-0.5 text-ink-400">
+                                · <Users className="h-3 w-3" /> {f.member_count}
+                              </span>
+                            )}
+                          </p>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <span className={`badge ${account.classes}`}>{account.label}</span>
+                            {f.review_status === 'needs_review' && (
+                              <span className="badge border-amber-200 bg-amber-50 text-amber-700">
+                                <AlertTriangle className="h-3 w-3" /> Review
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="tabular">{inr(f.monthly_fee)}</td>
                         <td className="font-medium text-emerald-700 tabular">{Math.floor(f.paid_months)}</td>
-                        <td className="font-semibold text-rose-600 tabular">{f.pending_months}</td>
-                        <td className="font-semibold text-ink-900 tabular">{inr(f.total_paid)}</td>
+                        <td>
+                          <span className="font-semibold text-rose-600 tabular">{f.pending_months}</span>
+                          {f.unpaid_months?.length > 0 && (
+                            <p className="mt-0.5 max-w-[11rem] truncate text-xs text-ink-400">
+                              {f.unpaid_months.map((month) => monthLabel(month)).join(', ')}
+                            </p>
+                          )}
+                        </td>
+                        <td>
+                          <span className="font-semibold text-ink-900 tabular">{inr(f.due_amount)}</span>
+                          {f.previous_due > 0 && (
+                            <p className="text-xs text-amber-600">{inr(f.previous_due)} previous</p>
+                          )}
+                        </td>
                         <td>
                           <span className={`badge ${info.classes}`}>
                             <Icon className="h-3 w-3" />
                             {info.label}
                           </span>
                         </td>
-                        <td className="pr-5 text-right">
-                          <Link
-                            to={`/students/${f.student_id}`}
-                            className="inline-flex items-center gap-1 text-sm font-semibold text-brand-700 transition-colors hover:text-brand-800"
-                          >
-                            Record fee <ChevronRight className="h-4 w-4" />
-                          </Link>
+                        <td className="pr-5">
+                          <div className="flex justify-end gap-1.5">
+                            {f.due_amount > 0 && (
+                              <button
+                                onClick={() => remind(f)}
+                                disabled={remindingId === f.student_id}
+                                className="btn btn-secondary !px-2.5 !py-1.5 !text-xs"
+                                title="Create a payment reminder"
+                              >
+                                {remindingId === f.student_id
+                                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  : <BellRing className="h-3.5 w-3.5" />}
+                                {reminded[f.student_id]
+                                  ? `R${reminded[f.student_id]}`
+                                  : f.reminder_count
+                                    ? `R${f.reminder_count}`
+                                    : 'Remind'}
+                              </button>
+                            )}
+                            <Link
+                              to={`/students/${f.student_id}`}
+                              className="inline-flex items-center gap-1 text-sm font-semibold text-brand-700 transition-colors hover:text-brand-800"
+                            >
+                              Record fee <ChevronRight className="h-4 w-4" />
+                            </Link>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -254,9 +339,10 @@ export default function FeesList() {
               {visible.map((f) => {
                 const info = STATUS[f.status] ?? STATUS.PENDING;
                 const Icon = info.icon;
+                const account = ACCOUNT[f.account_status] ?? ACCOUNT.active;
                 return (
-                  <li key={f.student_id}>
-                    <Link to={`/students/${f.student_id}`} className="block p-4 transition-colors hover:bg-ink-50">
+                  <li key={f.student_id} className="p-4">
+                    <Link to={`/students/${f.student_id}`} className="block">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-ink-900">{f.name}</p>
@@ -266,6 +352,12 @@ export default function FeesList() {
                           <Icon className="h-3 w-3" />
                           {info.label}
                         </span>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        <span className={`badge ${account.classes}`}>{account.label}</span>
+                        {f.review_status === 'needs_review' && (
+                          <span className="badge border-amber-200 bg-amber-50 text-amber-700">Review</span>
+                        )}
                       </div>
                       <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
                         <div className="rounded-lg bg-ink-50 py-2">
@@ -278,10 +370,29 @@ export default function FeesList() {
                         </div>
                         <div className="rounded-lg bg-ink-50 py-2">
                           <dt className="text-[10px] font-semibold tracking-wide text-ink-500 uppercase">Due</dt>
-                          <dd className="mt-0.5 text-sm font-semibold text-rose-600 tabular">{f.pending_months}</dd>
+                          <dd className="mt-0.5 text-sm font-semibold text-rose-600 tabular">{inr(f.due_amount)}</dd>
                         </div>
                       </dl>
                     </Link>
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <span className="text-xs text-ink-400">{f.pending_months} month(s) due</span>
+                      {f.due_amount > 0 && (
+                        <button
+                          onClick={() => remind(f)}
+                          disabled={remindingId === f.student_id}
+                          className="btn btn-secondary !px-3 !py-1.5 !text-xs"
+                        >
+                          {remindingId === f.student_id
+                            ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            : <BellRing className="h-3.5 w-3.5" />}
+                          {reminded[f.student_id]
+                            ? `Reminder R${reminded[f.student_id]}`
+                            : f.reminder_count
+                              ? `R${f.reminder_count} sent`
+                              : 'Remind'}
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}

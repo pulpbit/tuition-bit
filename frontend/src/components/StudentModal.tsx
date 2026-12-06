@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Loader2 } from 'lucide-react';
+import { X, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
 import type { Student } from '../types';
@@ -11,37 +11,73 @@ interface StudentModalProps {
   student?: Student | null;
 }
 
+interface ChildForm {
+  id?: string;
+  name: string;
+  class_name: string;
+  status?: string;
+}
+
+const today = () => new Date().toISOString().split('T')[0];
+
 const EMPTY = {
   name: '',
-  class_name: '',
   school: '',
   board: '',
   whatsapp: '',
   monthly_fee: 0,
-  joining_date: new Date().toISOString().split('T')[0],
+  joining_date: today(),
 };
+
+const splitPipes = (value: string | null | undefined) =>
+  String(value || '')
+    .split('|')
+    .map((part) => part.trim())
+    .filter(Boolean);
 
 export default function StudentModal({ isOpen, onClose, onSuccess, student }: StudentModalProps) {
   const { getToken } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formData, setFormData] = useState(EMPTY);
+  const [children, setChildren] = useState<ChildForm[]>([{ name: '', class_name: '' }]);
 
   useEffect(() => {
-    if (isOpen) {
-      setError(null);
-      setFormData(
-        student
-          ? {
-              name: student.name ?? '',
-              class_name: student.class_name ?? '',
-              school: student.school ?? '',
-              board: student.board ?? '',
-              whatsapp: student.whatsapp ?? '',
-              monthly_fee: Number(student.monthly_fee) || 0,
-              joining_date: String(student.joining_date ?? '').slice(0, 10),
-            }
-          : EMPTY,
+    if (!isOpen) return;
+    setError(null);
+
+    if (!student) {
+      setFormData({ ...EMPTY, joining_date: today() });
+      setChildren([{ name: '', class_name: '' }]);
+      return;
+    }
+
+    setFormData({
+      name: student.name ?? '',
+      school: student.school ?? '',
+      board: student.board ?? '',
+      whatsapp: student.whatsapp ?? '',
+      monthly_fee: Number(student.monthly_fee) || 0,
+      joining_date: String(student.joining_date ?? '').slice(0, 10),
+    });
+
+    if (student.members && student.members.length > 0) {
+      setChildren(
+        student.members.map((member) => ({
+          id: member.id,
+          name: member.name,
+          class_name: member.class_name,
+          status: member.status,
+        })),
+      );
+    } else {
+      const names = splitPipes(student.name);
+      const classes = splitPipes(student.class_name);
+      setChildren(
+        (names.length > 0 ? names : ['']).map((name, index) => ({
+          name,
+          class_name: classes[index] || classes[classes.length - 1] || '',
+        })),
       );
     }
   }, [student, isOpen]);
@@ -55,17 +91,61 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
 
   if (!isOpen) return null;
 
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setFormData((prev) => ({
+      ...prev,
+      [e.target.name]: e.target.type === 'number' ? Number(e.target.value) : e.target.value,
+    }));
+  };
+
+  const updateChild = (index: number, patch: Partial<ChildForm>) => {
+    setChildren((prev) => prev.map((child, i) => (i === index ? { ...child, ...patch } : child)));
+  };
+
+  const addChild = () => {
+    setChildren((prev) => [...prev, { name: '', class_name: '' }]);
+  };
+
+  const removeChild = (index: number) => {
+    setChildren((prev) => prev.filter((_, i) => i !== index));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError(null);
+
+    const validChildren = children.filter((child) => child.name.trim() && child.class_name.trim());
+    if (validChildren.length === 0) {
+      setError('Add at least one child with a name and class.');
+      return;
+    }
+
+    const activeClasses = validChildren
+      .filter((child) => (child.status || 'active') === 'active')
+      .map((child) => child.class_name.trim());
+    const allClasses = validChildren.map((child) => child.class_name.trim());
+    const accountName = formData.name.trim() || validChildren.map((child) => child.name.trim()).join(' | ');
+
+    setLoading(true);
     try {
       const token = await getToken();
       const url = student ? `${API_URL}/api/students/${student.id}` : `${API_URL}/api/students`;
+      const payload = {
+        ...formData,
+        name: accountName,
+        class_name: (activeClasses.length > 0 ? activeClasses : allClasses).join(' | '),
+        members: validChildren.map((child) => ({
+          ...(child.id ? { id: child.id } : {}),
+          name: child.name.trim(),
+          class_name: child.class_name.trim(),
+          status: child.status || 'active',
+        })),
+      };
+
       const res = await fetch(url, {
         method: student ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(payload),
       });
 
       if (res.ok) {
@@ -83,14 +163,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
     }
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setFormData((prev) => ({
-      ...prev,
-      [e.target.name]: e.target.type === 'number' ? Number(e.target.value) : e.target.value,
-    }));
-  };
-
-  const today = new Date().toISOString().split('T')[0];
+  const joiningLocked = Boolean(student?.enrollments && student.enrollments.length > 0);
 
   return (
     <div
@@ -99,9 +172,12 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
     >
       <div className="animate-rise flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl bg-white shadow-pop sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-ink-100 px-6 py-5">
-          <h2 className="font-display text-lg font-bold text-ink-900">
-            {student ? 'Edit student' : 'Add new student'}
-          </h2>
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink-900">
+              {student ? 'Edit account' : 'Add new account'}
+            </h2>
+            <p className="text-xs text-ink-500">One family account, one negotiated monthly fee.</p>
+          </div>
           <button onClick={onClose} className="btn-icon -mr-2" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
@@ -115,17 +191,77 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
               </div>
             )}
 
+            <div>
+              <label htmlFor="s-name" className="label">
+                Family / account name <span className="font-normal text-ink-400 normal-case">(optional)</span>
+              </label>
+              <input
+                id="s-name"
+                name="name"
+                value={formData.name}
+                onChange={handleChange}
+                className="input"
+                placeholder={children.map((child) => child.name).filter(Boolean).join(' | ') || 'e.g. Ayaan | Farhan'}
+              />
+              <p className="mt-1.5 text-xs text-ink-400">Leave blank to use the children's names.</p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="label mb-0 flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5" /> Children on this account
+                </span>
+                <button type="button" onClick={addChild} className="btn btn-secondary !px-2.5 !py-1 !text-xs">
+                  <Plus className="h-3.5 w-3.5" /> Add child
+                </button>
+              </div>
+
+              <div className="mt-2 space-y-2">
+                {children.map((child, index) => (
+                  <div key={child.id || `new-${index}`} className="flex items-end gap-2 rounded-xl bg-ink-50 p-3">
+                    <div className="min-w-0 flex-1">
+                      <label htmlFor={`child-name-${index}`} className="sr-only">Child name</label>
+                      <input
+                        id={`child-name-${index}`}
+                        value={child.name}
+                        onChange={(e) => updateChild(index, { name: e.target.value })}
+                        className="input"
+                        placeholder="Child name"
+                        required
+                      />
+                    </div>
+                    <div className="w-24 shrink-0">
+                      <label htmlFor={`child-class-${index}`} className="sr-only">Class</label>
+                      <input
+                        id={`child-class-${index}`}
+                        value={child.class_name}
+                        onChange={(e) => updateChild(index, { class_name: e.target.value })}
+                        className="input"
+                        placeholder="Class"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeChild(index)}
+                      disabled={Boolean(child.id) || children.length === 1}
+                      className="btn-icon mb-0.5 shrink-0 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                      aria-label={`Remove ${child.name || 'child'}`}
+                      title={child.id ? 'Use Promote → Left to keep this child’s history' : 'Remove'}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {student && (
+                <p className="mt-1.5 text-xs text-ink-400">
+                  To remove an existing child, use <strong>Promote → Left</strong> so their history stays intact.
+                </p>
+              )}
+            </div>
+
             <div className="grid gap-5 sm:grid-cols-2">
-              <div>
-                <label htmlFor="s-name" className="label">Full name</label>
-                <input id="s-name" required name="name" value={formData.name} onChange={handleChange} className="input" placeholder="e.g. Aarav Sharma" />
-              </div>
-
-              <div>
-                <label htmlFor="s-class" className="label">Class / grade</label>
-                <input id="s-class" required name="class_name" value={formData.class_name} onChange={handleChange} className="input" placeholder="e.g. 10th" />
-              </div>
-
               <div className="sm:col-span-2">
                 <label htmlFor="s-school" className="label">School</label>
                 <input id="s-school" required name="school" value={formData.school} onChange={handleChange} className="input" placeholder="e.g. Delhi Public School" />
@@ -142,7 +278,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
               </div>
 
               <div>
-                <label htmlFor="s-fee" className="label">Monthly fee</label>
+                <label htmlFor="s-fee" className="label">Monthly fee (whole family)</label>
                 <div className="relative">
                   <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-semibold text-ink-400">₹</span>
                   <input id="s-fee" required type="number" min="0" name="monthly_fee" value={formData.monthly_fee} onChange={handleChange} className="input pl-8" />
@@ -151,8 +287,22 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
 
               <div>
                 <label htmlFor="s-joining" className="label">Joining date</label>
-                <input id="s-joining" required type="date" max={today} name="joining_date" value={formData.joining_date} onChange={handleChange} className="input" />
-                <p className="mt-1.5 text-xs text-ink-400">Fees fall due on this date each month.</p>
+                <input
+                  id="s-joining"
+                  required
+                  type="date"
+                  max={today()}
+                  name="joining_date"
+                  value={formData.joining_date}
+                  onChange={handleChange}
+                  disabled={joiningLocked}
+                  className="input disabled:bg-ink-50 disabled:text-ink-500"
+                />
+                <p className="mt-1.5 text-xs text-ink-400">
+                  {joiningLocked
+                    ? 'Billing history exists. Use Leave, Left or Resume to change the schedule.'
+                    : 'Fees fall due on this date each month.'}
+                </p>
               </div>
             </div>
           </div>
@@ -164,7 +314,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
           </button>
           <button form="student-form" type="submit" disabled={loading} className="btn btn-primary flex-1">
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loading ? 'Saving...' : student ? 'Save changes' : 'Add student'}
+            {loading ? 'Saving...' : student ? 'Save changes' : 'Add account'}
           </button>
         </div>
       </div>

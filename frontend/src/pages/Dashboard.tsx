@@ -3,21 +3,23 @@ import { useUser, useAuth } from '@clerk/clerk-react';
 import { Link } from 'react-router-dom';
 import {
   Banknote, CreditCard, Wallet, TrendingUp, Users, AlertTriangle,
-  Hourglass, ArrowUpRight, Plus,
+  Hourglass, ArrowUpRight, Plus, GraduationCap, ChevronRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../lib/api';
 import { inr, inrCompact, monthLabel, currentMonthKey } from '../lib/format';
-import type { Metrics } from '../types';
+import type { FeeRow, Metrics } from '../types';
+import OverdueModal from '../components/OverdueModal';
 
 const StatCard = ({
-  label, value, sub, icon: Icon, tone,
+  label, value, sub, icon: Icon, tone, onClick,
 }: {
   label: string;
   value: string;
   sub?: string;
   icon: LucideIcon;
   tone: 'brand' | 'amber' | 'rose' | 'slate';
+  onClick?: () => void;
 }) => {
   const tones = {
     brand: 'bg-brand-50 text-brand-600',
@@ -26,8 +28,8 @@ const StatCard = ({
     slate: 'bg-ink-100 text-ink-600',
   } as const;
 
-  return (
-    <div className="card card-hover p-5">
+  const content = (
+    <>
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm font-medium text-ink-500">{label}</p>
         <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${tones[tone]}`}>
@@ -36,8 +38,18 @@ const StatCard = ({
       </div>
       <p className="mt-3 font-display text-2xl font-extrabold text-ink-900 tabular">{value}</p>
       {sub && <p className="mt-1 text-xs text-ink-400">{sub}</p>}
-    </div>
+    </>
   );
+
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className="card card-hover p-5 text-left">
+        {content}
+      </button>
+    );
+  }
+
+  return <div className="card card-hover p-5">{content}</div>;
 };
 
 export default function Dashboard() {
@@ -46,11 +58,17 @@ export default function Dashboard() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [pendingReminders, setPendingReminders] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [overdueOpen, setOverdueOpen] = useState(false);
+  const [overdueRows, setOverdueRows] = useState<FeeRow[]>([]);
+  const [overdueLoading, setOverdueLoading] = useState(false);
+  const [overdueError, setOverdueError] = useState<string | null>(null);
+  const [token, setToken] = useState('');
   const thisMonth = currentMonthKey();
 
   const fetchData = useCallback(async () => {
     try {
       const token = await getToken();
+      if (token) setToken(token);
       const [metricsRes, remindersRes] = await Promise.all([
         fetch(`${API_URL}/api/metrics`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/api/reminders`, { headers: { Authorization: `Bearer ${token}` } }),
@@ -67,6 +85,24 @@ export default function Dashboard() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const openOverdue = useCallback(async () => {
+    setOverdueOpen(true);
+    setOverdueLoading(true);
+    setOverdueError(null);
+    try {
+      const token = await getToken();
+      const res = await fetch(`${API_URL}/api/overdue`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Could not load overdue students.');
+      setOverdueRows(await res.json());
+    } catch (err) {
+      setOverdueError(err instanceof Error ? err.message : 'Something went wrong.');
+    } finally {
+      setOverdueLoading(false);
+    }
+  }, [getToken]);
 
   const cash = metrics?.feeCollectedCash ?? 0;
   const online = metrics?.feeCollectedOnline ?? 0;
@@ -88,6 +124,26 @@ export default function Dashboard() {
           Here is how your tuition business is doing in {monthLabel(thisMonth, { long: true })}.
         </p>
       </div>
+
+      {!loading && (metrics?.reviewCount ?? 0) > 0 && (
+        <Link
+          to="/setup/review"
+          className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-amber-900 transition-colors hover:bg-amber-100/70"
+        >
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700">
+            <AlertTriangle className="h-4 w-4" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">
+              {metrics?.reviewCount} account{(metrics?.reviewCount ?? 0) === 1 ? '' : 's'} need a quick history review
+            </span>
+            <span className="mt-0.5 block text-sm text-amber-800/80">
+              Payments or reminders exist before the current joining date. Confirm the real start or mark a leave.
+            </span>
+          </span>
+          <ChevronRight className="mt-1 h-4 w-4 shrink-0" />
+        </Link>
+      )}
 
       {/* Collection breakdown — the headline card */}
       <section className="card overflow-hidden">
@@ -199,23 +255,26 @@ export default function Dashboard() {
             <StatCard
               label="Total Students"
               value={String(metrics?.totalStudents ?? 0)}
-              sub="Currently enrolled"
+              sub={`${metrics?.activeStudents ?? 0} active · ${metrics?.onLeaveStudents ?? 0} on leave · ${metrics?.leftStudents ?? 0} left`}
               icon={Users}
               tone="slate"
             />
-            <StatCard
-              label="Total Fee Due"
-              value={inr(metrics?.feeDue ?? 0)}
-              sub="Across all students"
-              icon={Hourglass}
-              tone="amber"
-            />
+            <Link to="/fees" className="block">
+              <StatCard
+                label="Total Fee Due"
+                value={inr(metrics?.feeDue ?? 0)}
+                sub="Tap to open fees"
+                icon={Hourglass}
+                tone="amber"
+              />
+            </Link>
             <StatCard
               label="Overdue Students"
               value={String(metrics?.overdue ?? 0)}
-              sub="More than one month behind"
+              sub="Tap to remind them"
               icon={AlertTriangle}
               tone="rose"
+              onClick={openOverdue}
             />
             <Link to="/reminders" className="group">
               <div className="card card-hover h-full p-5">
@@ -306,7 +365,7 @@ export default function Dashboard() {
       </section>
 
       {/* Quick actions */}
-      <section className="grid gap-4 sm:grid-cols-3">
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Link to="/students" className="card card-hover flex items-center gap-4 p-5">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">
             <Plus className="h-5 w-5" />
@@ -334,7 +393,27 @@ export default function Dashboard() {
             <span className="text-sm text-ink-500">Cash or online</span>
           </span>
         </Link>
+        <Link to="/promotions" className="card card-hover flex items-center gap-4 p-5">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sky-50 text-sky-600">
+            <GraduationCap className="h-5 w-5" />
+          </span>
+          <span>
+            <span className="block font-semibold text-ink-900">Promote students</span>
+            <span className="text-sm text-ink-500">Next standard</span>
+          </span>
+        </Link>
       </section>
+
+      {overdueOpen && (
+        <OverdueModal
+          rows={overdueRows}
+          token={token}
+          loading={overdueLoading}
+          error={overdueError}
+          onClose={() => setOverdueOpen(false)}
+          onChanged={fetchData}
+        />
+      )}
     </div>
   );
 }

@@ -2,462 +2,723 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { clerkMiddleware, getAuth } from '@hono/clerk-auth'
 import remindersRoute from './routes/reminders'
+import feedbackRoute from './routes/feedback'
 import { checkAndCreateReminders } from './utils/reminder'
+import {
+  clearRemindersForMonth,
+  createReminder,
+  resetReminderCounterIfClear,
+} from './utils/reminder'
+import {
+  buildLedger,
+  displayClassName,
+  ensureTutorLedgerData,
+  loadStudentLedger,
+  loadTutorLedger,
+  type LedgerStudent,
+} from './lib/ledger'
+import { addDays, formatDate, parseDate, toMonthKey, todayISO, todayDate } from './lib/dates'
 
 type Bindings = {
   DB: any
-
   CLERK_PUBLISHABLE_KEY: string
   CLERK_SECRET_KEY: string
+  ADMIN_USER_IDS?: string
+  ADMIN_EMAILS?: string
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
 
 app.use('*', cors({
-  origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'https://tuition-bit.pages.dev'], // Frontend URL
-  allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'https://tuition-bit.pages.dev'],
+  allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
 }))
 
-// Clerk Middleware
 app.use('*', clerkMiddleware())
 
-app.get('/', (c) => {
-  return c.text('Tuition Bit API is running!')
-})
+app.get('/', (c) => c.text('Tuition Bit API is running!'))
 
-// Protected routes group
 const api = app.basePath('/api')
 
 api.use('*', async (c, next) => {
   const auth = getAuth(c)
-  if (!auth?.userId) {
-    return c.json({ error: 'Unauthorized' }, 401)
-  }
+  if (!auth?.userId) return c.json({ error: 'Unauthorized' }, 401)
   await next()
 })
 
-api.get('/students', async (c) => {
+const newId = () => (globalThis as any).crypto.randomUUID()
+const tutorOf = (c: any): string => {
   const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
-  
-  const { results } = await c.env.DB.prepare(
-    'SELECT * FROM students WHERE tutor_id = ? ORDER BY created_at DESC'
-  ).bind(tutorId).all()
+  return auth!.orgId || auth!.userId!
+}
 
-  return c.json(results)
+/* ------------------------------------------------------------------ */
+/* Legacy billing (rollback switch only)                              */
+/* ------------------------------------------------------------------ */
+
+function legacyMonthsDue(joinDate: Date, now: Date): number {
+  const dueDay = Math.max(1, joinDate.getDate() - 1)
+  const firstDue = new Date(joinDate.getFullYear(), joinDate.getMonth() + 1, dueDay)
+  if (now < firstDue) return 0
+  let months = (now.getFullYear() - firstDue.getFullYear()) * 12 + (now.getMonth() - firstDue.getMonth())
+  if (now.getDate() >= dueDay) months += 1
+  return Math.max(months, 0)
+}
+
+async function billingEngine(db: any, tutorId: string): Promise<'legacy' | 'enrollment'> {
+  const row = await db.prepare(
+    'SELECT billing_engine FROM tutor_settings WHERE tutor_id = ?',
+  ).bind(tutorId).first()
+  return row?.billing_engine === 'legacy' ? 'legacy' : 'enrollment'
+}
+
+async function legacyFeeRows(db: any, tutorId: string): Promise<any[]> {
+  const students = await db.prepare('SELECT * FROM students WHERE tutor_id = ? AND archived_at IS NULL').bind(tutorId).all()
+  const payments = await db.prepare(
+    `SELECT p.student_id, SUM(p.amount) AS total_paid
+     FROM payments p JOIN students s ON p.student_id = s.id
+     WHERE s.tutor_id = ? AND COALESCE(p.voided_at, '') = ''
+     GROUP BY p.student_id`,
+  ).bind(tutorId).all()
+  const paidMap = new Map((payments.results as any[]).map((row) => [row.student_id, Number(row.total_paid || 0)]))
+  const now = new Date()
+
+  return (students.results as any[]).map((student) => {
+    const joinDate = parseDate(student.joining_date) || now
+    const monthsPassed = legacyMonthsDue(joinDate, now)
+    const monthlyFee = Number(student.monthly_fee || 0)
+    const totalPaid = Number(paidMap.get(student.id) || 0)
+    const expected = monthsPassed * monthlyFee
+    const pendingMonths = totalPaid >= expected ? 0 : monthlyFee ? Math.ceil((expected - totalPaid) / monthlyFee) : 0
+    return {
+      student_id: student.id,
+      name: student.name,
+      class_name: student.class_name,
+      school: student.school,
+      monthly_fee: monthlyFee,
+      months_passed: monthsPassed,
+      total_paid: totalPaid,
+      paid_months: monthlyFee ? totalPaid / monthlyFee : 0,
+      pending_months: pendingMonths,
+      status: pendingMonths > 0 ? (pendingMonths > 1 ? 'OVERDUE' : 'PENDING') : 'PAID',
+      previous_due: 0,
+      current_due: pendingMonths * monthlyFee,
+      due_amount: pendingMonths * monthlyFee,
+      oldest_due_month: null,
+      account_status: 'active',
+      review_status: 'confirmed',
+      member_count: 0,
+      members: [],
+      unpaid_months: [],
+    }
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Serialisation helpers                                              */
+/* ------------------------------------------------------------------ */
+
+function feeRow(student: LedgerStudent) {
+  const ledger = student.ledger
+  return {
+    student_id: student.id,
+    name: student.name,
+    class_name: displayClassName(student),
+    school: student.school,
+    whatsapp: student.whatsapp,
+    monthly_fee: ledger.monthlyFee || Number(student.monthly_fee || 0),
+    months_passed: ledger.monthsPassed,
+    total_paid: ledger.totalPaid,
+    paid_months: ledger.paidMonths,
+    pending_months: ledger.dueMonths,
+    status: ledger.status,
+    previous_due: ledger.previousDue,
+    current_due: ledger.currentDue,
+    due_amount: ledger.totalDue,
+    oldest_due_month: ledger.oldestUnpaid?.monthKey ?? null,
+    account_status: student.accountStatus,
+    review_status: student.reviewStatus,
+    member_count: student.members.length,
+    members: student.members.map((member) => ({
+      id: member.id,
+      name: member.name,
+      class_name: member.class_name,
+      status: member.status,
+    })),
+    unpaid_months: ledger.unpaid.map((cycle) => cycle.monthKey),
+    reminder_count: Number(student.reminder_count || 0),
+    last_reminder_at: student.last_reminder_at ?? null,
+  }
+}
+
+function studentPayload(student: LedgerStudent) {
+  return {
+    ...student,
+    class_name: displayClassName(student),
+    ledger: {
+      ...student.ledger,
+      cycles: student.ledger.cycles,
+      payable: student.ledger.payable,
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Students                                                            */
+/* ------------------------------------------------------------------ */
+
+api.get('/students', async (c) => {
+  const tutorId = tutorOf(c)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  return c.json(students.map(studentPayload))
 })
 
 api.post('/students', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const body = await c.req.json()
-  const id = (globalThis as any).crypto.randomUUID()
-  
+  const id = newId()
+  const joiningDate = String(body.joining_date || todayISO()).slice(0, 10)
+
   await c.env.DB.prepare(
-    `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
   ).bind(
-    id, tutorId, body.name, body.class_name, body.school, body.board,
-    body.whatsapp, body.monthly_fee, body.joining_date
+    id, tutorId, body.name, body.class_name, body.school, body.board || null,
+    body.whatsapp || null, Number(body.monthly_fee || 0), joiningDate,
   ).run()
+
+  const members: Array<{ name: string; class_name: string; status?: string }> =
+    Array.isArray(body.members) && body.members.length > 0
+      ? body.members
+      : String(body.name || '')
+          .split('|')
+          .map((name, index) => ({
+            name: name.trim(),
+            class_name: String(body.class_name || '').split('|')[index]?.trim() || '',
+          }))
+          .filter((member) => member.name)
+
+  for (const member of members) {
+    await c.env.DB.prepare(
+      `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).bind(newId(), id, member.name, member.class_name, member.status || 'active', joiningDate).run()
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO student_enrollments (id, student_id, start_date, monthly_fee, class_snapshot, review_status)
+     VALUES (?, ?, ?, ?, ?, 'confirmed')`,
+  ).bind(newId(), id, joiningDate, Number(body.monthly_fee || 0), body.class_name || '').run()
 
   return c.json({ id, message: 'Student created successfully' })
 })
 
 api.post('/students/bulk', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const body = await c.req.json()
   const students = body.students || []
   let inserted = 0
 
   for (const s of students) {
     if (!s.name || !s.class_name || !s.school || !s.monthly_fee || !s.joining_date) continue
-    const id = (globalThis as any).crypto.randomUUID()
+    const id = newId()
+    const joiningDate = String(s.joining_date).slice(0, 10)
+
     await c.env.DB.prepare(
-      `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     ).bind(
       id, tutorId, s.name, s.class_name, s.school, s.board || null,
-      s.whatsapp || null, Number(s.monthly_fee), s.joining_date
+      s.whatsapp || null, Number(s.monthly_fee), joiningDate,
     ).run()
+
+    const names = String(s.name).split('|').map((name: string) => name.trim()).filter(Boolean)
+    const classes = String(s.class_name).split('|').map((cls: string) => cls.trim())
+    for (let index = 0; index < names.length; index++) {
+      await c.env.DB.prepare(
+        `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
+         VALUES (?, ?, ?, ?, 'active', ?)`,
+      ).bind(newId(), id, names[index], classes[index] || classes[classes.length - 1] || '', joiningDate).run()
+    }
+
+    await c.env.DB.prepare(
+      `INSERT INTO student_enrollments (id, student_id, start_date, monthly_fee, class_snapshot, review_status)
+       VALUES (?, ?, ?, ?, ?, 'confirmed')`,
+    ).bind(newId(), id, joiningDate, Number(s.monthly_fee), s.class_name).run()
+
     inserted++
   }
 
   return c.json({ message: `${inserted} students imported successfully`, count: inserted })
 })
 
+api.get('/students/:id', async (c) => {
+  const tutorId = tutorOf(c)
+  const student = await loadStudentLedger(c.env.DB, tutorId, c.req.param('id'))
+  if (!student) return c.json({ error: 'Not found' }, 404)
+  return c.json(studentPayload(student))
+})
+
 api.put('/students/:id', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const id = c.req.param('id')
   const body = await c.req.json()
 
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const joiningDate = String(body.joining_date || student.joining_date).slice(0, 10)
+  const newFee = Number(body.monthly_fee ?? student.monthly_fee)
+  const activeEnrollment = student.enrollments.find((enrollment) => !enrollment.end_date)
+
+  // The joining date is part of the billing history. Once an enrollment exists
+  // it can never be rewritten by a normal edit; use leave/resume or the setup
+  // review instead.
+  const safeJoiningDate = student.enrollments.length > 0 ? student.joining_date : joiningDate
+
   await c.env.DB.prepare(
-    `UPDATE students SET name = ?, class_name = ?, school = ?, board = ?, whatsapp = ?, monthly_fee = ?, joining_date = ?
-     WHERE id = ? AND tutor_id = ?`
+    `UPDATE students
+     SET name = ?, class_name = ?, school = ?, board = ?, whatsapp = ?, monthly_fee = ?, joining_date = ?
+     WHERE id = ? AND tutor_id = ?`,
   ).bind(
-    body.name, body.class_name, body.school, body.board, body.whatsapp, body.monthly_fee, body.joining_date, id, tutorId
+    body.name, body.class_name, body.school, body.board || null, body.whatsapp || null,
+    newFee, safeJoiningDate, id, tutorId,
   ).run()
+
+  if (Array.isArray(body.members)) {
+    for (const member of body.members) {
+      if (!member?.name) continue
+      const status = ['active', 'on_leave', 'left', 'graduated'].includes(member.status)
+        ? member.status
+        : 'active'
+
+      if (!member.id) {
+        await c.env.DB.prepare(
+          `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          newId(),
+          id,
+          String(member.name).trim(),
+          String(member.class_name || '').trim(),
+          status,
+          formatDate(todayDate()),
+        ).run()
+        continue
+      }
+
+      await c.env.DB.prepare(
+        `UPDATE student_members
+         SET name = ?, class_name = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND student_id = ?`,
+      ).bind(
+        member.name,
+        member.class_name,
+        status,
+        member.id,
+        id,
+      ).run()
+    }
+  } else {
+    const names = String(body.name || '').split('|').map((name: string) => name.trim()).filter(Boolean)
+    const classes = String(body.class_name || '').split('|').map((cls: string) => cls.trim())
+    if (names.length === student.members.length) {
+      for (let index = 0; index < student.members.length; index++) {
+        await c.env.DB.prepare(
+          `UPDATE student_members SET name = ?, class_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        ).bind(names[index], classes[index] || classes[classes.length - 1] || '', student.members[index].id).run()
+      }
+    }
+  }
+
+  if (activeEnrollment && newFee !== Number(activeEnrollment.monthly_fee)) {
+    // A negotiated fee change applies from the next cycle. Close the old block
+    // yesterday and start a new one today so past months keep their old fee.
+    const today = todayDate()
+    const yesterday = formatDate(addDays(today, -1))
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments
+       SET end_date = ?, end_reason = 'closed', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+    ).bind(yesterday, activeEnrollment.id).run()
+    await c.env.DB.prepare(
+      `INSERT INTO student_enrollments (id, student_id, start_date, monthly_fee, class_snapshot, review_status, notes)
+       VALUES (?, ?, ?, ?, ?, 'confirmed', 'Fee updated')`,
+    ).bind(newId(), id, formatDate(today), newFee, body.class_name || student.class_name).run()
+  } else if (activeEnrollment) {
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments SET class_snapshot = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+    ).bind(body.class_name || student.class_name, activeEnrollment.id).run()
+  }
 
   return c.json({ message: 'Student updated successfully' })
 })
 
 api.delete('/students/:id', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const id = c.req.param('id')
 
-  await c.env.DB.prepare('DELETE FROM students WHERE id = ? AND tutor_id = ?').bind(id, tutorId).run()
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  return c.json({ message: 'Student deleted successfully' })
-})
+  const today = formatDate(todayDate())
+  const active = student.enrollments.find((enrollment) => !enrollment.end_date)
+  if (active) {
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments
+       SET end_date = ?, end_reason = 'closed', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+    ).bind(today, active.id).run()
+  }
 
-api.get('/students/:id', async (c) => {
-  const auth = getAuth(c)
-  const id = c.req.param('id')
-  const tutorId = auth!.orgId || auth!.userId
+  await c.env.DB.prepare(
+    `UPDATE students SET archived_at = CURRENT_TIMESTAMP, status = 'left' WHERE id = ? AND tutor_id = ?`,
+  ).bind(id, tutorId).run()
+  await c.env.DB.prepare(
+    `UPDATE student_members SET status = 'left', left_on = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE student_id = ? AND status IN ('active', 'on_leave')`,
+  ).bind(today, id).run()
 
-  const student = await c.env.DB.prepare('SELECT * FROM students WHERE id = ? AND tutor_id = ?').bind(id, tutorId).first()
-  if (!student) return c.json({ error: 'Not found' }, 404)
-  return c.json(student)
+  return c.json({ message: 'Student archived. Payment and reminder history is preserved.' })
 })
 
 api.get('/students/:id/fees', async (c) => {
-  const auth = getAuth(c)
-  const studentId = c.req.param('id')
-  
-  // Get all payments for this student
-  const payments = await c.env.DB.prepare('SELECT * FROM payments WHERE student_id = ? ORDER BY payment_date DESC, created_at DESC').bind(studentId).all()
-  
+  const tutorId = tutorOf(c)
+  const id = c.req.param('id')
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const payments = await c.env.DB.prepare(
+    'SELECT * FROM payments WHERE student_id = ? ORDER BY payment_date DESC, created_at DESC',
+  ).bind(id).all()
+
   return c.json({
-    payments: payments.results
+    payments: payments.results,
+    ledger: student.ledger,
+    student: studentPayload(student),
   })
 })
 
+/* ------------------------------------------------------------------ */
+/* Payments                                                            */
+/* ------------------------------------------------------------------ */
+
 api.post('/students/:id/payments', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const studentId = c.req.param('id')
   const body = await c.req.json()
-  const billingPeriod = String(body.billing_period || '').trim()
+  const orgId = tutorOf(c)
 
-  const student = await c.env.DB.prepare('SELECT * FROM students WHERE id = ? AND tutor_id = ?').bind(studentId, tutorId).first()
+  const student = await loadStudentLedger(c.env.DB, tutorId, studentId)
   if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  if (!billingPeriod) return c.json({ error: 'Billing period is required' }, 400)
+  const requestedMonth = toMonthKey(body.billing_month || body.billing_period, body.payment_date)
+  if (!requestedMonth) return c.json({ error: 'Billing month is required' }, 400)
+
+  const cycle = student.ledger.cycles.find((item) => item.monthKey === requestedMonth)
+  if (!cycle) {
+    return c.json({
+      error: `No billable cycle exists for ${requestedMonth}. The account was not enrolled that month.`,
+    }, 400)
+  }
+  if (cycle.paid) {
+    return c.json({ error: `A payment is already recorded for ${requestedMonth}.` }, 409)
+  }
 
   const paymentMode = String(body.payment_mode || 'Cash').trim()
-  if (!['Cash', 'Online'].includes(paymentMode)) return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+  if (!['Cash', 'Online'].includes(paymentMode)) {
+    return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+  }
 
   const amount = Number(body.amount)
-  const monthlyFee = Number(student.monthly_fee)
   if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
-  if (amount !== monthlyFee) {
-    return c.json({ error: `Partial payments not allowed. Full monthly fee is ₹${monthlyFee}.` }, 400)
+  if (amount !== Number(cycle.fee)) {
+    return c.json({
+      error: `This month's fee is ₹${cycle.fee}. Partial or extra payments are not allowed.`,
+    }, 400)
   }
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM payments WHERE student_id = ? AND billing_period = ?'
-  ).bind(studentId, billingPeriod).first()
-  if (existing) {
-    return c.json({ error: `A payment already exists for ${billingPeriod}. Use edit to modify it instead of adding a duplicate.` }, 409)
-  }
+  const paymentId = newId()
+  const paymentDate = body.payment_date
+    ? String(body.payment_date).slice(0, 10)
+    : new Date().toISOString()
 
-  const paymentId = (globalThis as any).crypto.randomUUID()
-  const today = new Date().toISOString()
-  
   await c.env.DB.prepare(
-    'INSERT INTO payments (id, student_id, amount, payment_date, billing_period, payment_mode, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).bind(paymentId, studentId, amount, today, billingPeriod, paymentMode, body.notes || '').run()
-  
+    `INSERT INTO payments
+       (id, student_id, amount, payment_date, billing_period, billing_month, payment_mode, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    paymentId, studentId, amount, paymentDate, requestedMonth, requestedMonth,
+    paymentMode, body.notes || '',
+  ).run()
+
+  await clearRemindersForMonth(c.env.DB, orgId, studentId, requestedMonth)
+
+  const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, studentId))
+  await resetReminderCounterIfClear(c.env.DB, studentId, refreshed.totalDue)
+
   return c.json({ id: paymentId, message: 'Payment recorded successfully' })
 })
 
+async function activePayments(db: any, studentId: string) {
+  const result = await db.prepare(
+    `SELECT * FROM payments WHERE student_id = ? AND COALESCE(voided_at, '') = '' ORDER BY payment_date ASC`,
+  ).bind(studentId).all()
+  return (result.results || []) as any[]
+}
+
 api.put('/payments/:id', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const paymentId = c.req.param('id')
   const body = await c.req.json()
-  const billingPeriod = String(body.billing_period || '').trim()
+  const orgId = tutorOf(c)
 
   const payment = await c.env.DB.prepare(
-    'SELECT p.* FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?'
+    'SELECT p.* FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?',
   ).bind(paymentId, tutorId).first()
   if (!payment) return c.json({ error: 'Payment not found' }, 404)
+  if (payment.voided_at) return c.json({ error: 'This payment has been voided.' }, 400)
 
-  if (!billingPeriod) return c.json({ error: 'Billing period is required' }, 400)
+  const student = await loadStudentLedger(c.env.DB, tutorId, payment.student_id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  const paymentMode = String(body.payment_mode || 'Cash').trim()
-  if (!['Cash', 'Online'].includes(paymentMode)) return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+  const requestedMonth = toMonthKey(body.billing_month || body.billing_period, payment.payment_date)
+  if (!requestedMonth) return c.json({ error: 'Billing month is required' }, 400)
 
-  const student = await c.env.DB.prepare('SELECT * FROM students WHERE id = ? AND tutor_id = ?').bind(payment.student_id, tutorId).first()
-  const monthlyFee = Number(student?.monthly_fee || 0)
-  const amount = Number(body.amount)
-  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
-  if (amount !== monthlyFee) {
-    return c.json({ error: `Partial payments not allowed. Full monthly fee is ₹${monthlyFee}.` }, 400)
+  const cycle = student.ledger.cycles.find((item) => item.monthKey === requestedMonth)
+  if (!cycle) {
+    return c.json({ error: `No billable cycle exists for ${requestedMonth}.` }, 400)
+  }
+  if (cycle.paid && cycle.paymentId !== paymentId) {
+    return c.json({ error: `A payment is already recorded for ${requestedMonth}.` }, 409)
   }
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM payments WHERE student_id = ? AND billing_period = ? AND id != ?'
-  ).bind(payment.student_id, billingPeriod, paymentId).first()
-  if (existing) {
-    return c.json({ error: `A payment already exists for ${billingPeriod}. Choose a different period.` }, 409)
+  const paymentMode = String(body.payment_mode || 'Cash').trim()
+  if (!['Cash', 'Online'].includes(paymentMode)) {
+    return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+  }
+
+  const amount = Number(body.amount)
+  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
+  if (amount !== Number(cycle.fee)) {
+    return c.json({ error: `This month's fee is ₹${cycle.fee}.` }, 400)
   }
 
   await c.env.DB.prepare(
-    'UPDATE payments SET amount = ?, billing_period = ?, payment_mode = ?, notes = ? WHERE id = ?'
-  ).bind(amount, billingPeriod, paymentMode, body.notes || '', paymentId).run()
+    `UPDATE payments
+     SET amount = ?, billing_period = ?, billing_month = ?, payment_mode = ?, notes = ?
+     WHERE id = ?`,
+  ).bind(amount, requestedMonth, requestedMonth, paymentMode, body.notes || '', paymentId).run()
+
+  await clearRemindersForMonth(c.env.DB, orgId, payment.student_id, requestedMonth)
+  const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, payment.student_id))
+  await resetReminderCounterIfClear(c.env.DB, payment.student_id, refreshed.totalDue)
 
   return c.json({ message: 'Payment updated successfully' })
 })
 
 api.delete('/payments/:id', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
+  const tutorId = tutorOf(c)
   const paymentId = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
 
   const payment = await c.env.DB.prepare(
-    'SELECT p.id FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?'
+    'SELECT p.id, p.student_id FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?',
   ).bind(paymentId, tutorId).first()
   if (!payment) return c.json({ error: 'Payment not found' }, 404)
 
-  await c.env.DB.prepare('DELETE FROM payments WHERE id = ?').bind(paymentId).run()
+  // Never physically delete money history. A voided payment stops counting
+  // towards dues, and can be audited later.
+  await c.env.DB.prepare(
+    `UPDATE payments
+     SET voided_at = CURRENT_TIMESTAMP, voided_reason = ?
+     WHERE id = ? AND COALESCE(voided_at, '') = ''`,
+  ).bind(String(body.reason || 'Voided by tutor'), paymentId).run()
 
-  return c.json({ message: 'Payment deleted successfully' })
+  return c.json({ message: 'Payment voided. The month is due again; history is preserved.' })
 })
 
-const MONTH_NUMBERS: Record<string, string> = {
-  january: '01', jan: '01',
-  february: '02', feb: '02',
-  march: '03', mar: '03',
-  april: '04', apr: '04',
-  may: '05',
-  june: '06', jun: '06',
-  july: '07', jul: '07',
-  august: '08', aug: '08',
-  september: '09', sep: '09', sept: '09',
-  october: '10', oct: '10',
-  november: '11', nov: '11',
-  december: '12', dec: '12',
-}
-
-// billing_period has been stored as free text ("2026-10", "October 2026", "11/2026").
-// Normalise to a single YYYY-MM key so a payment is only ever counted once, in one month.
-const toMonthKey = (billingPeriod: unknown, paymentDate: unknown): string | null => {
-  const raw = String(billingPeriod ?? '').trim()
-
-  // Already canonical: 2026-10 or 2026-10-01
-  if (/^\d{4}-\d{2}/.test(raw)) return raw.slice(0, 7)
-
-  // Month name + year: "October 2026", "oct 2026", "Sept-2026"
-  const named = /^([A-Za-z]+)\s*[-,'/]?\s*(\d{4})$/.exec(raw)
-  if (named) {
-    const month = MONTH_NUMBERS[named[1].toLowerCase()]
-    if (month) return `${named[2]}-${month}`
-  }
-
-  // Numeric month + year: "11/2026", "11-2026", "11 2026"
-  const numeric = /^(\d{1,2})\s*[-,'/ ]\s*(\d{4})$/.exec(raw)
-  if (numeric) {
-    const month = Number(numeric[1])
-    if (month >= 1 && month <= 12) return `${numeric[2]}-${String(month).padStart(2, '0')}`
-  }
-
-  // Fall back to when the payment was recorded.
-  const fallback = String(paymentDate ?? '').trim()
-  if (/^\d{4}-\d{2}/.test(fallback)) return fallback.slice(0, 7)
-
-  return null
-}
-
-const monthsDue = (joinDate: Date, now: Date) => {
-  // Fees become due on the day before the monthly anniversary.
-  // Example: join 03/04/2026 -> first due date 02/05/2026.
-  const dueDay = Math.max(1, joinDate.getDate() - 1)
-  const firstDue = new Date(joinDate.getFullYear(), joinDate.getMonth() + 1, dueDay)
-  if (now < firstDue) return 0
-
-  let months = (now.getFullYear() - firstDue.getFullYear()) * 12 + (now.getMonth() - firstDue.getMonth())
-  if (now.getDate() >= dueDay) months += 1
-  return Math.max(months, 0)
-}
+/* ------------------------------------------------------------------ */
+/* Fees, overdue and metrics                                           */
+/* ------------------------------------------------------------------ */
 
 api.get('/fees', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
-  
-  const students = await c.env.DB.prepare('SELECT * FROM students WHERE tutor_id = ?').bind(tutorId).all()
-  const paymentsQuery = await c.env.DB.prepare('SELECT student_id, sum(amount) as total_paid FROM payments GROUP BY student_id').all()
-  
-  const paymentsMap = new Map(paymentsQuery.results.map((p: any) => [p.student_id, p.total_paid || 0]))
-  
-  const now = new Date()
-  
-  const results = students.results.map((student: any) => {
-      const joinDate = new Date(student.joining_date)
-      const monthsPassed = monthsDue(joinDate, now)
-      
-      const monthlyFee = Number(student.monthly_fee)
-      const expectedTotal = monthsPassed * monthlyFee
-      const totalPaid = Number(paymentsMap.get(student.id) || 0)
-      
-      let pendingMonths = 0
-      let paidMonths = monthlyFee ? totalPaid / monthlyFee : 0
-      let overpaidAmount = 0
-      
-      if (totalPaid >= expectedTotal) {
-          overpaidAmount = totalPaid - expectedTotal
-      } else {
-          pendingMonths = monthlyFee ? Math.ceil((expectedTotal - totalPaid) / monthlyFee) : 0
-      }
-      
-      return {
-          student_id: student.id,
-          name: student.name,
-          class_name: student.class_name,
-          monthly_fee: student.monthly_fee,
-          months_passed: monthsPassed,
-          total_paid: totalPaid,
-          paid_months: paidMonths,
-          pending_months: pendingMonths,
-          status: pendingMonths > 0 ? (pendingMonths > 1 ? 'OVERDUE' : 'PENDING') : 'PAID'
-      }
-  })
-  
-  return c.json(results)
+  const tutorId = tutorOf(c)
+  const engine = await billingEngine(c.env.DB, tutorId)
+  if (engine === 'legacy') return c.json(await legacyFeeRows(c.env.DB, tutorId))
+
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  return c.json(students.map(feeRow))
+})
+
+api.get('/overdue', async (c) => {
+  const tutorId = tutorOf(c)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  return c.json(students.filter((student) => student.ledger.status === 'OVERDUE').map(feeRow))
 })
 
 api.get('/attendance', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
-  const date = c.req.query('date') || new Date().toISOString().split('T')[0]
+  const tutorId = tutorOf(c)
+  const date = c.req.query('date') || todayISO()
 
-  // Get all students for tutor
-  const students = await c.env.DB.prepare('SELECT id, name, class_name FROM students WHERE tutor_id = ? ORDER BY name ASC').bind(tutorId).all()
-  
-  // Get attendance records for date
+  const students = await c.env.DB.prepare(
+    'SELECT id, name, class_name FROM students WHERE tutor_id = ? AND archived_at IS NULL ORDER BY name ASC',
+  ).bind(tutorId).all()
+
   const records = await c.env.DB.prepare(
-    'SELECT a.* FROM attendance a JOIN students s ON a.student_id = s.id WHERE s.tutor_id = ? AND a.date = ?'
+    'SELECT a.* FROM attendance a JOIN students s ON a.student_id = s.id WHERE s.tutor_id = ? AND a.date = ?',
   ).bind(tutorId, date).all()
 
-  const attendanceMap = new Map(records.results.map((r: any) => [r.student_id, r.status]))
+  const attendanceMap = new Map((records.results as any[]).map((row) => [row.student_id, row.status]))
 
-  const result = students.results.map((s: any) => ({
-    student_id: s.id,
-    name: s.name,
-    class_name: s.class_name,
-    status: attendanceMap.get(s.id) || null // null means not marked yet
-  }))
-
-  return c.json(result)
+  return c.json((students.results as any[]).map((student) => ({
+    student_id: student.id,
+    name: student.name,
+    class_name: student.class_name,
+    status: attendanceMap.get(student.id) || null,
+  })))
 })
 
 api.post('/attendance', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
   const body = await c.req.json()
-  const { date, records } = body // records: { student_id, status }[]
-  
-  // Delete existing records for this date
+  const date = body.date
+  const records = body.records || []
+
   for (const record of records) {
-      await c.env.DB.prepare('DELETE FROM attendance WHERE student_id = ? AND date = ?').bind(record.student_id, date).run()
-      
-      if (record.status) {
-          const id = (globalThis as any).crypto.randomUUID()
-          await c.env.DB.prepare(
-            'INSERT INTO attendance (id, student_id, date, status) VALUES (?, ?, ?, ?)'
-          ).bind(id, record.student_id, date, record.status).run()
-      }
+    await c.env.DB.prepare('DELETE FROM attendance WHERE student_id = ? AND date = ?').bind(record.student_id, date).run()
+    if (record.status) {
+      await c.env.DB.prepare(
+        'INSERT INTO attendance (id, student_id, date, status) VALUES (?, ?, ?, ?)',
+      ).bind(newId(), record.student_id, date, record.status).run()
+    }
   }
 
   return c.json({ message: 'Attendance updated successfully' })
 })
 
 api.get('/metrics', async (c) => {
-  const auth = getAuth(c)
-  const tutorId = auth!.orgId || auth!.userId
-
-  const studentsCount = await c.env.DB.prepare('SELECT COUNT(*) as count FROM students WHERE tutor_id = ?').bind(tutorId).first('count')
-
-  const students = await c.env.DB.prepare('SELECT * FROM students WHERE tutor_id = ?').bind(tutorId).all()
-  const paymentsQuery = await c.env.DB.prepare('SELECT student_id, sum(amount) as total_paid FROM payments GROUP BY student_id').all()
-  const paymentsMap = new Map(paymentsQuery.results.map((p: any) => [p.student_id, Number(p.total_paid || 0)]))
-  
+  const tutorId = tutorOf(c)
+  const engine = await billingEngine(c.env.DB, tutorId)
   const now = new Date()
-  let totalFeeCollectedThisMonth = 0
-  let overdueCount = 0
-  let totalDue = 0
+  const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 
-  const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-
-  // Collection split by payment mode, for this month plus the previous 5.
-  // Requires migration 0003 (payments.payment_mode).
   const trendKeys: string[] = []
   for (let back = 5; back >= 0; back--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - back, 1)
-    trendKeys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
+    const date = new Date(now.getFullYear(), now.getMonth() - back, 1)
+    trendKeys.push(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`)
   }
   const trend = new Map(trendKeys.map((key) => [key, { month: key, cash: 0, online: 0, total: 0 }]))
 
-  const scopedPayments = await c.env.DB.prepare(
-    `SELECT p.billing_period, p.payment_date, p.payment_mode, p.amount
-     FROM payments p
-     JOIN students s ON p.student_id = s.id
-     WHERE s.tutor_id = ?`
+  // Collections are tracked by the date cash was received (payment_date).
+  const collected = await c.env.DB.prepare(
+    `SELECT p.payment_date, p.payment_mode, p.amount
+     FROM payments p JOIN students s ON p.student_id = s.id
+     WHERE s.tutor_id = ? AND COALESCE(p.voided_at, '') = ''`,
   ).bind(tutorId).all()
 
   let cashThisMonth = 0
   let onlineThisMonth = 0
-
-  for (const row of scopedPayments.results as any[]) {
-    const key = toMonthKey(row.billing_period, row.payment_date)
-    if (!key) continue
-
+  for (const row of collected.results as any[]) {
+    const key = String(row.payment_date || '').slice(0, 7)
+    const bucket = trend.get(key)
+    if (!bucket) continue
     const amount = Number(row.amount || 0)
     const isOnline = String(row.payment_mode || 'Cash').toLowerCase() === 'online'
-
-    const bucket = trend.get(key)
-    if (bucket) {
-      if (isOnline) bucket.online += amount
-      else bucket.cash += amount
-      bucket.total += amount
-    }
-
-    if (key === thisMonthKey) {
+    if (isOnline) bucket.online += amount
+    else bucket.cash += amount
+    bucket.total += amount
+    if (key === thisMonth) {
       if (isOnline) onlineThisMonth += amount
       else cashThisMonth += amount
     }
   }
 
-  totalFeeCollectedThisMonth = cashThisMonth + onlineThisMonth
+  const studentCount = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS c FROM students WHERE tutor_id = ? AND archived_at IS NULL',
+  ).bind(tutorId).first('c')
 
-  for (const student of students.results as any[]) {
-    const joinDate = new Date(student.joining_date)
-    const monthsPassed = monthsDue(joinDate, now)
-    const monthlyFee = Number(student.monthly_fee)
-    const expectedTotal = monthsPassed * monthlyFee
-    const rawPaid = paymentsMap.get(student.id)
-    const totalPaid: number = typeof rawPaid === 'number' ? rawPaid : 0
-    if (totalPaid < expectedTotal) {
-      const pendingMonths = monthlyFee ? Math.ceil((expectedTotal - totalPaid) / monthlyFee) : 0
-      totalDue += pendingMonths * monthlyFee
-      if (pendingMonths > 1) overdueCount++
-    }
+  if (engine === 'legacy') {
+    const rows = await legacyFeeRows(c.env.DB, tutorId)
+    const feeDue = rows.reduce((sum, row) => sum + Number(row.due_amount || 0), 0)
+    const overdue = rows.filter((row) => row.status === 'OVERDUE').length
+    return c.json({
+      totalStudents: Number(studentCount || 0),
+      activeStudents: Number(studentCount || 0),
+      onLeaveStudents: 0,
+      leftStudents: 0,
+      feeCollected: cashThisMonth + onlineThisMonth,
+      feeCollectedCash: cashThisMonth,
+      feeCollectedOnline: onlineThisMonth,
+      feeDue,
+      overdue,
+      pending: rows.filter((row) => row.status === 'PENDING').length,
+      reviewCount: 0,
+      month: thisMonth,
+      collectionTrend: trendKeys.map((key) => trend.get(key)),
+      engine,
+    })
   }
 
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  const feeDue = students.reduce((sum, student) => sum + student.ledger.totalDue, 0)
+  const overdue = students.filter((student) => student.ledger.status === 'OVERDUE').length
+  const pending = students.filter((student) => student.ledger.status === 'PENDING').length
+  const reviewCount = students.filter((student) => student.reviewStatus === 'needs_review').length
+
   return c.json({
-    totalStudents: studentsCount,
-    activeStudents: studentsCount,
-    feeCollected: totalFeeCollectedThisMonth,
+    totalStudents: students.length,
+    activeStudents: students.filter((student) => student.accountStatus === 'active').length,
+    onLeaveStudents: students.filter((student) => student.accountStatus === 'on_leave').length,
+    leftStudents: students.filter((student) => student.accountStatus === 'left').length,
+    feeCollected: cashThisMonth + onlineThisMonth,
     feeCollectedCash: cashThisMonth,
     feeCollectedOnline: onlineThisMonth,
-    feeDue: totalDue,
-    overdue: overdueCount,
-    month: thisMonthKey,
-    collectionTrend: trendKeys.map((key) => trend.get(key))
+    feeDue,
+    overdue,
+    pending,
+    reviewCount,
+    month: thisMonth,
+    collectionTrend: trendKeys.map((key) => trend.get(key)),
+    engine,
   })
+})
+
+/* ------------------------------------------------------------------ */
+/* Reminders                                                           */
+/* ------------------------------------------------------------------ */
+
+api.get('/students/:id/reminders', async (c) => {
+  const tutorId = tutorOf(c)
+  const orgId = tutorId
+  const studentId = c.req.param('id')
+
+  const student = await c.env.DB.prepare(
+    'SELECT id FROM students WHERE id = ? AND tutor_id = ?',
+  ).bind(studentId, tutorId).first()
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, student_id, student_name, whatsapp, message, reminder_number, billing_month,
+            period_start, period_end, due_date, monthly_fee, created_at, sent_at, cleared_at, status, source
+     FROM fee_reminders
+     WHERE org_id = ? AND student_id = ?
+     ORDER BY created_at DESC LIMIT 100`,
+  ).bind(orgId, studentId).all()
+
+  return c.json(rows.results)
+})
+
+api.post('/students/:id/reminders', async (c) => {
+  const tutorId = tutorOf(c)
+  const student = await loadStudentLedger(c.env.DB, tutorId, c.req.param('id'))
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+  if (student.ledger.totalDue <= 0) {
+    return c.json({ error: 'There are no outstanding dues to remind about.' }, 400)
+  }
+
+  const reminder = await createReminder(c.env.DB, student, 'manual')
+  if (!reminder) return c.json({ error: 'Could not create a reminder.' }, 400)
+  return c.json(reminder, 201)
 })
 
 api.post('/trigger-reminders', async (c) => {
@@ -467,9 +728,458 @@ api.post('/trigger-reminders', async (c) => {
 
 api.route('/reminders', remindersRoute)
 
+/* ------------------------------------------------------------------ */
+/* Lifecycle: leave / left / resume                                    */
+/* ------------------------------------------------------------------ */
+
+async function closeActiveEnrollment(
+  db: any,
+  student: LedgerStudent,
+  effectiveDate: string,
+  reason: 'leave' | 'left' | 'closed',
+  expectedReturnDate?: string | null,
+) {
+  const active = student.enrollments.find((enrollment) => !enrollment.end_date)
+  if (!active) return false
+  await db.prepare(
+    `UPDATE student_enrollments
+     SET end_date = ?, end_reason = ?, expected_return_date = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+  ).bind(effectiveDate, reason, expectedReturnDate || null, active.id).run()
+  return true
+}
+
+api.post('/students/:id/leave', async (c) => {
+  const tutorId = tutorOf(c)
+  const id = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const effectiveDate = String(body.effective_date || todayISO()).slice(0, 10)
+  if (!parseDate(effectiveDate)) return c.json({ error: 'A valid leave date is required.' }, 400)
+
+  const closed = await closeActiveEnrollment(c.env.DB, student, effectiveDate, 'leave', body.expected_return_date || null)
+  if (!closed) return c.json({ error: 'This account is not currently enrolled.' }, 400)
+
+  await c.env.DB.prepare(`UPDATE students SET status = 'on_leave' WHERE id = ?`).bind(id).run()
+  await c.env.DB.prepare(
+    `UPDATE student_members SET status = 'on_leave', updated_at = CURRENT_TIMESTAMP
+     WHERE student_id = ? AND status = 'active'`,
+  ).bind(id).run()
+
+  return c.json({ message: `Marked on leave from ${effectiveDate}. No dues will be generated until the account resumes.` })
+})
+
+api.post('/students/:id/left', async (c) => {
+  const tutorId = tutorOf(c)
+  const id = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const effectiveDate = String(body.effective_date || todayISO()).slice(0, 10)
+  if (!parseDate(effectiveDate)) return c.json({ error: 'A valid leaving date is required.' }, 400)
+
+  const closed = await closeActiveEnrollment(c.env.DB, student, effectiveDate, 'left')
+  if (!closed) return c.json({ error: 'This account is not currently enrolled.' }, 400)
+
+  await c.env.DB.prepare(`UPDATE students SET status = 'left' WHERE id = ?`).bind(id).run()
+  await c.env.DB.prepare(
+    `UPDATE student_members SET status = 'left', left_on = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE student_id = ? AND status IN ('active', 'on_leave')`,
+  ).bind(effectiveDate, id).run()
+
+  return c.json({ message: `Marked as left from ${effectiveDate}. Previous dues stay tracked.` })
+})
+
+api.post('/students/:id/resume', async (c) => {
+  const tutorId = tutorOf(c)
+  const id = c.req.param('id')
+  const body = await c.req.json().catch(() => ({}))
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  if (student.enrollments.some((enrollment) => !enrollment.end_date)) {
+    return c.json({ error: 'This account is already active.' }, 400)
+  }
+
+  const startDate = String(body.start_date || todayISO()).slice(0, 10)
+  if (!parseDate(startDate)) return c.json({ error: 'A valid resume date is required.' }, 400)
+
+  const fee = Number(body.monthly_fee ?? student.ledger.monthlyFee ?? student.monthly_fee ?? 0)
+  if (!fee || fee <= 0) return c.json({ error: 'A monthly fee is required.' }, 400)
+
+  const className = String(body.class_name || displayClassName(student))
+  const closed = [...student.enrollments]
+    .filter((enrollment) => enrollment.end_date)
+    .sort((a, b) => String(b.end_date).localeCompare(String(a.end_date)))[0]
+
+  // Same-month rejoin resumes the existing block instead of double-billing.
+  if (closed && String(closed.end_date).slice(0, 7) === startDate.slice(0, 7)) {
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments
+       SET end_date = NULL, end_reason = NULL, expected_return_date = NULL,
+           monthly_fee = ?, class_snapshot = ?, review_status = 'confirmed',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+    ).bind(fee, className, closed.id).run()
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO student_enrollments
+         (id, student_id, start_date, monthly_fee, class_snapshot, review_status, notes)
+       VALUES (?, ?, ?, ?, ?, 'confirmed', ?)`,
+    ).bind(newId(), id, startDate, fee, className, body.notes || 'Resumed').run()
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE students SET status = 'active', monthly_fee = ?, archived_at = NULL WHERE id = ?`,
+  ).bind(fee, id).run()
+  await c.env.DB.prepare(
+    `UPDATE student_members SET status = 'active', left_on = NULL, updated_at = CURRENT_TIMESTAMP
+     WHERE student_id = ? AND status IN ('on_leave', 'left')`,
+  ).bind(id).run()
+
+  return c.json({ message: `Resumed from ${startDate}. Previous dues are still tracked.` })
+})
+
+/* ------------------------------------------------------------------ */
+/* Bulk promotion                                                      */
+/* ------------------------------------------------------------------ */
+
+const NEXT_CLASS: Record<string, string> = {
+  nursery: 'L.KG',
+  lkg: 'U.KG',
+  ukg: '1st',
+  jrkg: 'SR.KG',
+  srkg: '1st',
+  '1st': '2nd',
+  '2nd': '3rd',
+  '3rd': '4th',
+  '4th': '5th',
+  '5th': '6th',
+  '6th': '7th',
+  '7th': '8th',
+  '8th': '9th',
+  '9th': '10th',
+  '10th': '11th',
+  '11th': '12th',
+  '12th': 'Graduated',
+}
+
+function nextClassFor(className: string): string {
+  const key = String(className || '').trim().toLowerCase().replace(/[\s.]+/g, '')
+  return NEXT_CLASS[key] || ''
+}
+
+api.get('/promotions/preview', async (c) => {
+  const tutorId = tutorOf(c)
+  const effectiveDate = String(c.req.query('effective_date') || todayISO()).slice(0, 10)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+
+  const accounts = students
+    .filter((student) => student.accountStatus !== 'left')
+    .map((student) => ({
+      student_id: student.id,
+      name: student.name,
+      school: student.school,
+      account_status: student.accountStatus,
+      monthly_fee: student.ledger.monthlyFee || Number(student.monthly_fee || 0),
+      current_classes: displayClassName(student),
+      review_status: student.reviewStatus,
+      members: student.members.map((member) => ({
+        id: member.id,
+        name: member.name,
+        class_name: member.class_name,
+        status: member.status,
+        next_class: nextClassFor(member.class_name),
+      })),
+    }))
+
+  return c.json({ effective_date: effectiveDate, accounts })
+})
+
+api.post('/promotions/apply', async (c) => {
+  const tutorId = tutorOf(c)
+  const body = await c.req.json()
+  const effectiveDate = String(body.effective_date || todayISO()).slice(0, 10)
+  const effective = parseDate(effectiveDate)
+  if (!effective) return c.json({ error: 'A valid effective date is required.' }, 400)
+
+  const accounts = Array.isArray(body.accounts) ? body.accounts : []
+  if (accounts.length === 0) return c.json({ error: 'No accounts were selected for promotion.' }, 400)
+
+  const batchId = newId()
+  await c.env.DB.prepare(
+    `INSERT INTO promotion_batches (id, tutor_id, effective_date, note) VALUES (?, ?, ?, ?)`,
+  ).bind(batchId, tutorId, effectiveDate, body.note || null).run()
+
+  const closeDate = formatDate(addDays(effective, -1))
+  const summary = { promoted: 0, left: 0, graduated: 0, accountsClosed: 0, accountsContinued: 0 }
+
+  for (const account of accounts) {
+    const student = await loadStudentLedger(c.env.DB, tutorId, account.student_id)
+    if (!student) continue
+
+    const updates = new Map<string, any>(
+      (account.members || []).map((member: any) => [member.id, member]),
+    )
+
+    for (const member of student.members) {
+      const update = updates.get(member.id)
+      if (!update) continue
+      const action = String(update.action || 'promote')
+
+      if (action === 'left' || action === 'graduated') {
+        await c.env.DB.prepare(
+          `UPDATE student_members
+           SET status = ?, left_on = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND student_id = ?`,
+        ).bind(action === 'graduated' ? 'graduated' : 'left', effectiveDate, member.id, student.id).run()
+        if (action === 'graduated') summary.graduated++
+        else summary.left++
+      } else if (action === 'promote') {
+        const newClass = String(update.new_class || nextClassFor(member.class_name) || member.class_name)
+        if (newClass.toLowerCase() === 'graduated') {
+          await c.env.DB.prepare(
+            `UPDATE student_members
+             SET status = 'graduated', left_on = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND student_id = ?`,
+          ).bind(effectiveDate, member.id, student.id).run()
+          summary.graduated++
+        } else {
+          await c.env.DB.prepare(
+            `UPDATE student_members
+             SET class_name = ?, status = 'active', left_on = NULL, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND student_id = ?`,
+          ).bind(newClass, member.id, student.id).run()
+          summary.promoted++
+        }
+      }
+    }
+
+    const refreshed = await loadStudentLedger(c.env.DB, tutorId, student.id)
+    if (!refreshed) continue
+
+    const active = refreshed.members.filter((member) => member.status === 'active')
+    const newFee = Number(account.monthly_fee ?? student.ledger.monthlyFee ?? student.monthly_fee ?? 0)
+    const newClassName = active.map((member) => member.class_name).join(' | ')
+    const accountStatus = active.length > 0 ? 'active' : 'left'
+
+    const currentActive = refreshed.enrollments.find((enrollment) => !enrollment.end_date)
+    let closedActive = false
+    if (currentActive) {
+      const enrollmentStart = parseDate(currentActive.start_date)
+      if (!enrollmentStart || closeDate >= formatDate(enrollmentStart)) {
+        await c.env.DB.prepare(
+          `UPDATE student_enrollments
+           SET end_date = ?, end_reason = ?, promotion_batch_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+        ).bind(closeDate, accountStatus === 'active' ? 'promoted' : 'left', batchId, currentActive.id).run()
+        closedActive = true
+      }
+    }
+
+    if (accountStatus === 'active' && (closedActive || !currentActive)) {
+      await c.env.DB.prepare(
+        `INSERT INTO student_enrollments
+           (id, student_id, start_date, monthly_fee, class_snapshot, promotion_batch_id, review_status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, 'confirmed', 'Promotion')`,
+      ).bind(newId(), student.id, effectiveDate, newFee, newClassName, batchId).run()
+      summary.accountsContinued++
+    } else if (accountStatus === 'active') {
+      // The effective date is before the current block started, so there is no
+      // new block to open. Past months keep their original fee.
+      summary.accountsContinued++
+    } else {
+      summary.accountsClosed++
+    }
+
+    await c.env.DB.prepare(
+      `UPDATE students SET class_name = ?, monthly_fee = ?, status = ? WHERE id = ?`,
+    ).bind(
+      newClassName || refreshed.class_name,
+      newFee,
+      accountStatus,
+      student.id,
+    ).run()
+  }
+
+  return c.json({ message: 'Promotion applied', batch_id: batchId, summary })
+})
+
+/* ------------------------------------------------------------------ */
+/* Setup review for historical accounts                                */
+/* ------------------------------------------------------------------ */
+
+api.get('/setup/status', async (c) => {
+  const tutorId = tutorOf(c)
+  const engine = await billingEngine(c.env.DB, tutorId)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  const flagged = students.filter((student) => student.reviewStatus === 'needs_review')
+
+  return c.json({
+    engine,
+    totalStudents: students.length,
+    totalMembers: students.reduce((sum, student) => sum + student.members.length, 0),
+    reviewCount: flagged.length,
+    flagged: flagged.map((student) => ({
+      student_id: student.id,
+      name: student.name,
+      joining_date: student.joining_date,
+      review_status: student.reviewStatus,
+      enrollments: student.enrollments,
+      ledger: {
+        totalDue: student.ledger.totalDue,
+        previousDue: student.ledger.previousDue,
+        currentDue: student.ledger.currentDue,
+        status: student.ledger.status,
+        oldestUnpaid: student.ledger.oldestUnpaid,
+        unpaid: student.ledger.unpaid,
+        unappliedPayments: student.ledger.unappliedPayments,
+      },
+    })),
+  })
+})
+
+api.post('/setup/backfill', async (c) => {
+  const tutorId = tutorOf(c)
+  await ensureTutorLedgerData(c.env.DB, tutorId)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  return c.json({
+    message: 'Backfill complete',
+    students: students.length,
+    members: students.reduce((sum, student) => sum + student.members.length, 0),
+    enrollments: students.reduce((sum, student) => sum + student.enrollments.length, 0),
+    reviewCount: students.filter((student) => student.reviewStatus === 'needs_review').length,
+  })
+})
+
+api.get('/setup/reviews', async (c) => {
+  const tutorId = tutorOf(c)
+  const students = await loadTutorLedger(c.env.DB, tutorId)
+  const flagged = students.filter((student) => student.reviewStatus === 'needs_review')
+
+  const reviews = await Promise.all(flagged.map(async (student) => {
+    const [payments, reminders] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT billing_month, billing_period, payment_date, amount
+         FROM payments WHERE student_id = ? AND COALESCE(voided_at, '') = '' ORDER BY payment_date ASC`,
+      ).bind(student.id).all(),
+      c.env.DB.prepare(
+        `SELECT period_start, billing_month, reminder_number, status
+         FROM fee_reminders WHERE student_id = ? ORDER BY period_start ASC`,
+      ).bind(student.id).all(),
+    ])
+
+    const paymentMonths = (payments.results as any[])
+      .map((payment) => payment.billing_month || toMonthKey(payment.billing_period, payment.payment_date))
+      .filter(Boolean)
+      .sort()
+    const reminderMonths = (reminders.results as any[])
+      .map((reminder) => reminder.billing_month || String(reminder.period_start || '').slice(0, 7))
+      .filter(Boolean)
+      .sort()
+
+    return {
+      student_id: student.id,
+      name: student.name,
+      joining_date: student.joining_date,
+      members: student.members,
+      enrollments: student.enrollments,
+      ledger: {
+        totalDue: student.ledger.totalDue,
+        previousDue: student.ledger.previousDue,
+        currentDue: student.ledger.currentDue,
+        status: student.ledger.status,
+        unpaid: student.ledger.unpaid,
+        unappliedPayments: student.ledger.unappliedPayments,
+      },
+      evidence: {
+        first_payment_month: paymentMonths[0] || null,
+        first_reminder_month: reminderMonths[0] || null,
+        payment_months: [...new Set(paymentMonths)],
+        reminder_months: [...new Set(reminderMonths)],
+      },
+    }
+  }))
+
+  return c.json({ reviews })
+})
+
+api.post('/setup/reviews/:studentId', async (c) => {
+  const tutorId = tutorOf(c)
+  const id = c.req.param('studentId')
+  const body = await c.req.json().catch(() => ({}))
+
+  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  const reviewEnrollment = student.enrollments.find((enrollment) => enrollment.review_status === 'needs_review')
+  if (!reviewEnrollment) return c.json({ error: 'This account does not need review.' }, 400)
+
+  const action = String(body.action || 'confirm')
+  const startDate = body.start_date ? String(body.start_date).slice(0, 10) : reviewEnrollment.start_date
+  const fee = Number(body.monthly_fee ?? reviewEnrollment.monthly_fee)
+
+  if (action === 'leave' || action === 'left') {
+    const effectiveDate = String(body.effective_date || startDate).slice(0, 10)
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments
+       SET start_date = ?, end_date = ?, end_reason = ?, expected_return_date = ?,
+           monthly_fee = ?, review_status = 'confirmed', review_note = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+    ).bind(
+      startDate, effectiveDate, action, body.expected_return_date || null,
+      fee, body.note || null, reviewEnrollment.id,
+    ).run()
+
+    await c.env.DB.prepare(
+      `UPDATE students SET status = ? WHERE id = ?`,
+    ).bind(action === 'leave' ? 'on_leave' : 'left', id).run()
+    await c.env.DB.prepare(
+      `UPDATE student_members SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ? AND status = 'active'`,
+    ).bind(action === 'leave' ? 'on_leave' : 'left', id).run()
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE student_enrollments
+       SET start_date = ?, monthly_fee = ?, review_status = 'confirmed', review_note = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+    ).bind(startDate, fee, body.note || null, reviewEnrollment.id).run()
+  }
+
+  return c.json({ message: 'Review saved. No payments or reminders were changed.' })
+})
+
+api.post('/setup/activate', async (c) => {
+  const tutorId = tutorOf(c)
+  await c.env.DB.prepare(
+    `INSERT INTO tutor_settings (tutor_id, plan_type, created_at, billing_engine)
+     VALUES (?, 'trial', CURRENT_TIMESTAMP, 'enrollment')
+     ON CONFLICT(tutor_id) DO UPDATE SET billing_engine = 'enrollment'`,
+  ).bind(tutorId).run()
+  return c.json({ message: 'Enrollment billing activated', engine: 'enrollment' })
+})
+
+api.post('/setup/rollback', async (c) => {
+  const tutorId = tutorOf(c)
+  await c.env.DB.prepare(
+    `INSERT INTO tutor_settings (tutor_id, plan_type, created_at, billing_engine)
+     VALUES (?, 'trial', CURRENT_TIMESTAMP, 'legacy')
+     ON CONFLICT(tutor_id) DO UPDATE SET billing_engine = 'legacy'`,
+  ).bind(tutorId).run()
+  return c.json({ message: 'Rolled back to legacy billing', engine: 'legacy' })
+})
+
+/* ------------------------------------------------------------------ */
+/* Feedback                                                            */
+/* ------------------------------------------------------------------ */
+
+api.route('/feedback', feedbackRoute)
+
 export default {
   fetch: app.fetch,
-  async scheduled(event: any, env: any, ctx: any) {
+  async scheduled(_event: any, env: any, _ctx: any) {
     await checkAndCreateReminders(env)
   },
 }

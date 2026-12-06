@@ -1,3 +1,65 @@
+export type AccountStatus = 'active' | 'on_leave' | 'left';
+export type MemberStatus = 'active' | 'on_leave' | 'left' | 'graduated';
+
+export interface Member {
+  id: string;
+  student_id: string;
+  name: string;
+  class_name: string;
+  status: MemberStatus;
+  joined_on?: string | null;
+  left_on?: string | null;
+  notes?: string | null;
+}
+
+export interface Enrollment {
+  id: string;
+  student_id: string;
+  start_date: string;
+  end_date?: string | null;
+  end_reason?: 'leave' | 'left' | 'promoted' | 'closed' | null;
+  monthly_fee: number;
+  class_snapshot?: string | null;
+  expected_return_date?: string | null;
+  promotion_batch_id?: string | null;
+  review_status: 'confirmed' | 'needs_review';
+  review_note?: string | null;
+  notes?: string | null;
+}
+
+export interface LedgerCycle {
+  monthKey: string;
+  periodStart: string;
+  periodEnd: string;
+  dueDate: string;
+  fee: number;
+  enrollmentId: string;
+  paid: boolean;
+  paymentId?: string;
+  status: 'paid' | 'pending' | 'overdue';
+  current: boolean;
+  previous: boolean;
+}
+
+export interface LedgerSummary {
+  cycles: LedgerCycle[];
+  unpaid: LedgerCycle[];
+  payable: LedgerCycle[];
+  previousDue: number;
+  currentDue: number;
+  totalDue: number;
+  dueMonths: number;
+  paidMonths: number;
+  monthsPassed: number;
+  totalPaid: number;
+  status: FeeStatus;
+  monthlyFee: number;
+  oldestUnpaid: LedgerCycle | null;
+  currentCycle: LedgerCycle | null;
+  unappliedPayments: Payment[];
+  hasReviewEnrollment: boolean;
+}
+
 export interface Student {
   id: string;
   name: string;
@@ -8,6 +70,15 @@ export interface Student {
   monthly_fee: number;
   joining_date: string;
   created_at?: string;
+  status?: AccountStatus | null;
+  archived_at?: string | null;
+  reminder_count?: number;
+  last_reminder_at?: string | null;
+  members?: Member[];
+  enrollments?: Enrollment[];
+  ledger?: LedgerSummary;
+  accountStatus?: AccountStatus;
+  reviewStatus?: 'confirmed' | 'needs_review';
 }
 
 export type PaymentMode = 'Cash' | 'Online';
@@ -17,10 +88,13 @@ export interface Payment {
   student_id: string;
   amount: number;
   payment_date: string;
-  /** Normalised to `YYYY-MM`. Legacy rows may read "October 2026". */
+  /** Legacy rows may read "October 2026"; new rows are `YYYY-MM`. */
   billing_period: string;
+  billing_month?: string | null;
   payment_mode?: PaymentMode | null;
   notes?: string | null;
+  voided_at?: string | null;
+  voided_reason?: string | null;
   created_at?: string;
 }
 
@@ -30,12 +104,25 @@ export interface FeeRow {
   student_id: string;
   name: string;
   class_name: string;
+  school?: string;
+  whatsapp?: string | null;
   monthly_fee: number;
   months_passed: number;
   total_paid: number;
   paid_months: number;
   pending_months: number;
   status: FeeStatus;
+  previous_due: number;
+  current_due: number;
+  due_amount: number;
+  oldest_due_month: string | null;
+  account_status: AccountStatus;
+  review_status: 'confirmed' | 'needs_review';
+  member_count: number;
+  members: Array<{ id: string; name: string; class_name: string; status: MemberStatus }>;
+  unpaid_months: string[];
+  reminder_count?: number;
+  last_reminder_at?: string | null;
 }
 
 export type AttendanceStatus = 'present' | 'absent';
@@ -57,13 +144,18 @@ export interface TrendPoint {
 export interface Metrics {
   totalStudents: number;
   activeStudents: number;
+  onLeaveStudents: number;
+  leftStudents: number;
   feeCollected: number;
   feeCollectedCash: number;
   feeCollectedOnline: number;
   feeDue: number;
   overdue: number;
+  pending: number;
+  reviewCount: number;
   month: string;
   collectionTrend: TrendPoint[];
+  engine?: 'legacy' | 'enrollment';
 }
 
 export interface Reminder {
@@ -73,6 +165,28 @@ export interface Reminder {
   whatsapp: string | null;
   message: string;
   reminder_number: number;
+  billing_month?: string | null;
+  period_start?: string;
+  period_end?: string;
+  due_date?: string;
+  monthly_fee?: number;
   created_at: string;
+  sent_at?: string | null;
+  cleared_at?: string | null;
   status: string;
+  source?: string;
+}
+
+export interface FeedbackItem {
+  id: string;
+  user_id: string;
+  org_id?: string | null;
+  user_email?: string | null;
+  user_name?: string | null;
+  category: string;
+  message: string;
+  page_path?: string | null;
+  status: 'new' | 'reviewing' | 'resolved';
+  created_at: string;
+  updated_at?: string;
 }

@@ -8,6 +8,9 @@ import StudentDetails from './pages/StudentDetails';
 import Attendance from './pages/Attendance';
 import FeesList from './pages/FeesList';
 import Reminders from './pages/Reminders';
+import PromotionWizard from './pages/PromotionWizard';
+import SetupReview from './pages/SetupReview';
+import FeedbackInbox from './pages/FeedbackInbox';
 
 const highlights = [
   { icon: Wallet, title: 'Fees & payments', text: 'Record cash or online payments and always know what is still due.' },
@@ -120,6 +123,9 @@ function App() {
           <Route path="/fees" element={<FeesList />} />
           <Route path="/attendance" element={<Attendance />} />
           <Route path="/reminders" element={<Reminders />} />
+          <Route path="/promotions" element={<PromotionWizard />} />
+          <Route path="/setup/review" element={<SetupReview />} />
+          <Route path="/feedback/inbox" element={<FeedbackInbox />} />
         </Route>
       </Routes>
     </BrowserRouter>

@@ -3,9 +3,10 @@ import { UserButton, useUser, useAuth } from '@clerk/clerk-react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Wallet, CalendarCheck, BellRing,
-  Menu, X, GraduationCap,
+  Menu, X, GraduationCap, MessageSquare,
 } from 'lucide-react';
 import { API_URL } from '../lib/api';
+import FeedbackButton from '../components/FeedbackButton';
 
 const navItems = [
   { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, description: 'Overview' },
@@ -14,6 +15,13 @@ const navItems = [
   { name: 'Attendance', path: '/attendance', icon: CalendarCheck, description: 'Daily' },
   { name: 'Reminders', path: '/reminders', icon: BellRing, description: 'WhatsApp' },
 ];
+
+const feedbackNav = {
+  name: 'Feedback',
+  path: '/feedback/inbox',
+  icon: MessageSquare,
+  description: 'Admin inbox',
+};
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -36,6 +44,7 @@ export default function DashboardLayout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingReminders, setPendingReminders] = useState(0);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,12 +52,22 @@ export default function DashboardLayout() {
     (async () => {
       try {
         const token = await getToken();
-        const res = await fetch(`${API_URL}/api/reminders`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled) setPendingReminders(data.length);
+        const [remindersRes, accessRes] = await Promise.all([
+          fetch(`${API_URL}/api/reminders`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch(`${API_URL}/api/feedback/access`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
+        if (remindersRes.ok) {
+          const data = await remindersRes.json();
+          if (!cancelled) setPendingReminders(data.length);
+        }
+        if (accessRes.ok) {
+          const access = await accessRes.json();
+          if (!cancelled) setIsAdmin(Boolean(access.isAdmin));
+        }
       } catch (err) {
         console.error(err);
       }
@@ -59,7 +78,8 @@ export default function DashboardLayout() {
     };
   }, [getToken, location.pathname]);
 
-  const active = navItems.find((item) => location.pathname.startsWith(item.path));
+  const items = isAdmin ? [...navItems, feedbackNav] : navItems;
+  const active = items.find((item) => location.pathname.startsWith(item.path));
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
@@ -80,7 +100,7 @@ export default function DashboardLayout() {
           <p className="px-3 pb-3 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">
             Menu
           </p>
-          {navItems.map((item) => {
+          {items.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink key={item.path} to={item.path} className={navLinkClass}>
@@ -136,7 +156,7 @@ export default function DashboardLayout() {
           </button>
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-6">
-          {navItems.map((item) => {
+          {items.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink key={item.path} to={item.path} className={navLinkClass}>
@@ -195,8 +215,8 @@ export default function DashboardLayout() {
 
         {/* ---------- Mobile bottom tabs ---------- */}
         <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-ink-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
-          <div className="grid grid-cols-5">
-            {navItems.map((item) => {
+          <div className={isAdmin ? 'grid grid-cols-6' : 'grid grid-cols-5'}>
+            {items.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
@@ -224,6 +244,8 @@ export default function DashboardLayout() {
             })}
           </div>
         </nav>
+
+        <FeedbackButton />
       </div>
     </div>
   );
