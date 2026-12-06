@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS payments (
   student_id TEXT NOT NULL,
   amount INTEGER NOT NULL,
   payment_date TEXT NOT NULL,
-  billing_period TEXT NOT NULL, -- e.g., '2023-10'
+  billing_period TEXT NOT NULL, -- e.g., '2026-10'
+  payment_mode TEXT NOT NULL DEFAULT 'Cash', -- 'Cash' | 'Online'
   notes TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE

@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import { X, Upload, Download, Loader2, CheckCircle } from 'lucide-react';
+import { X, Upload, FileJson, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
 
@@ -9,39 +9,75 @@ interface BulkImportModalProps {
   onSuccess: () => void;
 }
 
+const SAMPLE = `[
+  {
+    "name": "Aarav Sharma",
+    "class_name": "10th",
+    "school": "Delhi Public School",
+    "board": "CBSE",
+    "whatsapp": "+919876543210",
+    "monthly_fee": 2000,
+    "joining_date": "2026-01-15"
+  },
+  {
+    "name": "Sara Ahmed",
+    "class_name": "8th",
+    "school": "St Mary's High",
+    "board": "ICSE",
+    "whatsapp": "+919876543211",
+    "monthly_fee": 1500,
+    "joining_date": "2026-02-01"
+  }
+]`;
+
 export default function BulkImportModal({ isOpen, onClose, onSuccess }: BulkImportModalProps) {
   const { getToken } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
+  const [fileName, setFileName] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ message: string; count: number } | null>(null);
 
   if (!isOpen) return null;
 
-  const sample = `[
-  { "name": "Ali Khan", "class_name": "10th", "school": "Delhi Public School", "board": "CBSE", "whatsapp": "+919876543210", "monthly_fee": 2000, "joining_date": "2026-01-15" },
-  { "name": "Sara Ahmed", "class_name": "8th", "school": "St Mary's", "board": "ICSE", "whatsapp": "+919876543211", "monthly_fee": 1500, "joining_date": "2026-02-01" }
-]`;
+  const reset = () => {
+    setText('');
+    setFileName(null);
+    setError(null);
+    setResult(null);
+  };
+
+  const handleClose = () => {
+    reset();
+    onClose();
+  };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setFileName(file.name);
+    setResult(null);
+    setError(null);
     const reader = new FileReader();
-    reader.onload = () => setText(reader.result as string);
+    reader.onload = () => setText(String(reader.result ?? ''));
+    reader.onerror = () => setError('Could not read that file.');
     reader.readAsText(file);
   };
 
   const handleImport = async () => {
-    let students;
+    let students: unknown;
     try {
       students = JSON.parse(text);
-      if (!Array.isArray(students)) throw new Error('Must be an array');
-    } catch {
-      alert('Invalid JSON. Check the format and try again.');
+      if (!Array.isArray(students)) throw new Error('Root must be an array');
+      if (students.length === 0) throw new Error('Array is empty');
+    } catch (err) {
+      setError(err instanceof Error ? `${err.message}. Expected a JSON array of students.` : 'Invalid JSON.');
       return;
     }
 
     setLoading(true);
+    setError(null);
     try {
       const token = await getToken();
       const res = await fetch(`${API_URL}/api/students/bulk`, {
@@ -49,89 +85,111 @@ export default function BulkImportModal({ isOpen, onClose, onSuccess }: BulkImpo
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ students }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setResult(data);
         onSuccess();
+      } else {
+        setError(data.error || 'Import failed.');
       }
     } catch (err) {
       console.error(err);
-      alert('Import failed');
+      setError('Something went wrong. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between p-6 border-b border-slate-100">
-          <h2 className="text-xl font-bold text-slate-800">Bulk Import Students</h2>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600">
-            <X className="w-6 h-6" />
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/50 backdrop-blur-sm sm:items-center sm:p-4"
+      onClick={(e) => e.target === e.currentTarget && handleClose()}
+    >
+      <div className="animate-rise flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-pop sm:rounded-2xl">
+        <div className="flex items-center justify-between border-b border-ink-100 px-6 py-5">
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink-900">Bulk import students</h2>
+            <p className="text-xs text-ink-500">Paste or upload a JSON array</p>
+          </div>
+          <button onClick={handleClose} className="btn-icon -mr-2" aria-label="Close">
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        <div className="flex-1 overflow-y-auto px-6 py-5">
           {result ? (
-            <div className="text-center py-8 space-y-3">
-              <div className="w-16 h-16 mx-auto bg-emerald-50 rounded-full flex items-center justify-center">
-                <CheckCircle className="w-8 h-8 text-emerald-600" />
+            <div className="empty-state">
+              <span className="grid h-16 w-16 place-items-center rounded-2xl bg-emerald-50 text-emerald-600">
+                <CheckCircle2 className="h-8 w-8" />
+              </span>
+              <div>
+                <p className="font-display text-lg font-bold text-ink-900">{result.message}</p>
+                <p className="mt-1 text-sm text-ink-500">{result.count} student(s) added to your list.</p>
               </div>
-              <p className="text-lg font-semibold text-slate-800">{result.message}</p>
-              <button
-                onClick={onClose}
-                className="px-6 py-2 bg-primary-600 text-white font-medium rounded-lg hover:bg-primary-700 transition"
-              >
+              <button onClick={handleClose} className="btn btn-primary mt-1">
                 Done
               </button>
             </div>
           ) : (
-            <>
-              <div className="flex gap-2">
-                <label className="flex-1 flex items-center justify-center gap-2 px-4 py-3 border-2 border-dashed border-slate-300 rounded-lg cursor-pointer hover:border-primary-400 transition text-slate-500 hover:text-primary-600">
-                  <Upload className="w-5 h-5" />
-                  Upload JSON file
-                  <input ref={fileInputRef} type="file" accept=".json,.csv" onChange={handleFile} className="hidden" />
+            <div className="space-y-4">
+              {error && (
+                <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  {error}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <label className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-ink-200 px-4 py-3.5 text-sm font-medium text-ink-600 transition-colors hover:border-brand-400 hover:bg-brand-50 hover:text-brand-700">
+                  <Upload className="h-4 w-4" />
+                  {fileName ?? 'Upload JSON file'}
+                  <input ref={fileInputRef} type="file" accept=".json,application/json" onChange={handleFile} className="hidden" />
                 </label>
                 <button
-                  onClick={() => { setText(sample); }}
-                  className="flex items-center gap-2 px-4 py-3 border border-slate-300 rounded-lg hover:bg-slate-50 transition text-slate-600"
+                  onClick={() => setText(SAMPLE)}
+                  className="btn btn-secondary shrink-0"
+                  type="button"
                 >
-                  <Download className="w-5 h-5" />
-                  Sample
+                  <FileJson className="h-4 w-4" /> Use sample
                 </button>
               </div>
 
               <textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={sample}
-                rows={10}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                placeholder={SAMPLE}
+                rows={12}
+                spellCheck={false}
+                aria-label="Student JSON"
+                className="input resize-none font-mono text-xs leading-relaxed"
               />
 
-              <div className="text-xs text-slate-400 space-y-1">
-                <p><strong>Required fields:</strong> name, class_name, school, monthly_fee, joining_date</p>
-                <p><strong>Optional:</strong> board, whatsapp</p>
-                <p>You can also export from Excel/Sheets as CSV and convert to JSON.</p>
-              </div>
-            </>
+              <dl className="grid gap-3 rounded-xl bg-ink-50 p-4 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="font-bold text-ink-800">Required</dt>
+                  <dd className="mt-1 text-ink-600">name, class_name, school, monthly_fee, joining_date</dd>
+                </div>
+                <div>
+                  <dt className="font-bold text-ink-800">Optional</dt>
+                  <dd className="mt-1 text-ink-600">board, whatsapp</dd>
+                </div>
+              </dl>
+            </div>
           )}
         </div>
 
         {!result && (
-          <div className="p-6 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
-            <button onClick={onClose} className="px-4 py-2 text-slate-700 font-medium hover:bg-slate-200 rounded-lg transition">
+          <div className="flex gap-3 border-t border-ink-100 bg-ink-50 px-6 py-4">
+            <button onClick={handleClose} type="button" className="btn btn-secondary flex-1">
               Cancel
             </button>
             <button
               onClick={handleImport}
               disabled={loading || !text.trim()}
-              className="flex items-center gap-2 px-6 py-2 bg-primary-600 text-white font-medium rounded-lg hover:bg-primary-700 transition disabled:opacity-50"
+              className="btn btn-primary flex-1"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-              {loading ? 'Importing...' : 'Import'}
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {loading ? 'Importing...' : 'Import students'}
             </button>
           </div>
         )}

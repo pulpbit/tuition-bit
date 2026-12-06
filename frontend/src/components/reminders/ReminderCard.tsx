@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Send, XCircle, ChevronDown, ChevronUp, Check, Loader2 } from 'lucide-react';
+import { Send, XCircle, ChevronDown, ChevronUp, Check, Loader2, MessageSquareText } from 'lucide-react';
 import { API_URL } from '../../lib/api';
 
 interface Reminder {
@@ -24,15 +24,19 @@ export default function ReminderCard({ reminder, token, onUpdate }: ReminderCard
   const [dismissLoading, setDismissLoading] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
+  const isFirst = reminder.reminder_number === 1;
+  const tone = isFirst
+    ? 'border-amber-200 bg-amber-50 text-amber-700'
+    : 'border-rose-200 bg-rose-50 text-rose-700';
+
   const handleSend = () => {
     const number = reminder.whatsapp?.replace(/[^0-9]/g, '') || '';
     if (!number) return;
-    const url = `https://wa.me/${number}?text=${encodeURIComponent(reminder.message)}`;
-    window.open(url, '_blank');
+    window.open(`https://wa.me/${number}?text=${encodeURIComponent(reminder.message)}`, '_blank');
     setShowConfirm(true);
   };
 
-  const confirmSent = async () => {
+  const markSent = async () => {
     setSentLoading(true);
     try {
       await fetch(`${API_URL}/api/reminders/${reminder.id}/sent`, {
@@ -63,97 +67,79 @@ export default function ReminderCard({ reminder, token, onUpdate }: ReminderCard
     }
   };
 
-  const date = new Date(reminder.created_at).toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      <div className="p-4 space-y-3">
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-              reminder.reminder_number === 1 ? 'bg-amber-50' : 'bg-rose-50'
-            }`}>
-              <span className={`text-sm font-bold ${
-                reminder.reminder_number === 1 ? 'text-amber-600' : 'text-rose-600'
-              }`}>
-                {reminder.reminder_number === 1 ? 'R1' : 'R2'}
-              </span>
-            </div>
-            <div className="min-w-0">
-              <h3 className="font-semibold text-slate-800 truncate">{reminder.student_name}</h3>
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span>{date}</span>
-                <span>·</span>
-                <span className={reminder.reminder_number === 1 ? 'text-amber-600' : 'text-rose-600'}>
-                  Reminder #{reminder.reminder_number}
-                </span>
+    <div className="card overflow-hidden">
+      <div className="p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl border text-xs font-bold ${tone}`}>
+            R{reminder.reminder_number}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="truncate font-semibold text-ink-900">{reminder.student_name}</h3>
+                <p className="mt-0.5 text-xs text-ink-500">
+                  {new Date(reminder.created_at).toLocaleDateString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                  {reminder.whatsapp ? ` · +${reminder.whatsapp.replace(/\D/g, '')}` : ' · no WhatsApp number'}
+                </p>
               </div>
+              <button
+                onClick={() => setExpanded((v) => !v)}
+                className="btn-icon shrink-0"
+                aria-label={expanded ? 'Hide message' : 'Show message'}
+                aria-expanded={expanded}
+              >
+                {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </button>
+            </div>
+
+            {expanded ? (
+              <div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-ink-200 bg-ink-50 p-4 text-sm leading-relaxed whitespace-pre-wrap text-ink-700">
+                {reminder.message}
+              </div>
+            ) : (
+              <p className="mt-2 line-clamp-2 text-sm text-ink-500">{reminder.message}</p>
+            )}
+
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <button
+                onClick={handleSend}
+                disabled={sentLoading || !reminder.whatsapp}
+                className="btn btn-primary flex-1"
+              >
+                {sentLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                Send on WhatsApp
+              </button>
+              <button onClick={handleDismiss} disabled={dismissLoading} className="btn btn-secondary">
+                {dismissLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
+                Dismiss
+              </button>
             </div>
           </div>
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="p-1 text-slate-400 hover:text-slate-600 shrink-0"
-          >
-            {expanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-          </button>
-        </div>
-
-        {reminder.whatsapp && (
-          <div className="flex items-center gap-2 text-sm text-slate-600">
-            <span className="text-slate-400">WhatsApp:</span>
-            <span>{reminder.whatsapp}</span>
-          </div>
-        )}
-
-        {expanded && (
-          <div className="bg-slate-50 rounded-lg p-3 text-sm text-slate-700 whitespace-pre-wrap font-mono text-xs leading-relaxed max-h-60 overflow-y-auto">
-            {reminder.message}
-          </div>
-        )}
-
-        <div className="flex gap-2 pt-1">
-          <button
-            onClick={handleSend}
-            disabled={sentLoading}
-            className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition disabled:opacity-50"
-          >
-            {sentLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            Send via WhatsApp
-          </button>
-          <button
-            onClick={handleDismiss}
-            disabled={dismissLoading}
-            className="flex items-center justify-center gap-2 px-3 py-2 text-slate-600 text-sm font-medium rounded-lg border border-slate-200 hover:bg-slate-50 transition disabled:opacity-50"
-          >
-            {dismissLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
-            Dismiss
-          </button>
         </div>
       </div>
 
       {showConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6 text-center space-y-4">
-            <div className="w-12 h-12 mx-auto bg-emerald-50 rounded-full flex items-center justify-center">
-              <Check className="w-6 h-6 text-emerald-600" />
-            </div>
-            <p className="text-slate-800 font-medium">Did you send the message?</p>
-            <div className="flex gap-3 justify-center">
-              <button
-                onClick={() => setShowConfirm(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition"
-              >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/50 p-4 backdrop-blur-sm">
+          <div className="animate-rise w-full max-w-xs rounded-2xl bg-white p-6 text-center shadow-pop">
+            <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-50">
+              <MessageSquareText className="h-6 w-6 text-emerald-600" />
+            </span>
+            <p className="mt-4 font-semibold text-ink-900">Did you send the message?</p>
+            <p className="mt-1 text-sm text-ink-500">
+              Marking it sent removes it from your pending list.
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button onClick={() => setShowConfirm(false)} className="btn btn-secondary flex-1">
                 No
               </button>
-              <button
-                onClick={confirmSent}
-                className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition"
-              >
-                Yes
+              <button onClick={markSent} className="btn btn-primary flex-1">
+                <Check className="h-4 w-4" /> Yes, sent
               </button>
             </div>
           </div>

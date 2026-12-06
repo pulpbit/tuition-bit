@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, Check, Send, Loader2 } from 'lucide-react';
+import { X, Check, Send, Loader2, PartyPopper } from 'lucide-react';
 import { API_URL } from '../../lib/api';
 
 interface Reminder {
@@ -27,13 +27,21 @@ export default function SendAllModal({ reminders, token, onClose, onComplete }: 
   const [loading, setLoading] = useState(false);
 
   const current = queue[currentIndex];
+  const advance = () => {
+    if (currentIndex < queue.length - 1) {
+      setShowConfirm(false);
+      setCurrentIndex((i) => i + 1);
+    } else {
+      setShowConfirm(false);
+      setCompleted(true);
+      onComplete();
+    }
+  };
 
   const openCurrent = () => {
-    if (!current) return;
-    const number = current.whatsapp?.replace(/[^0-9]/g, '') || '';
+    const number = current?.whatsapp?.replace(/[^0-9]/g, '') || '';
     if (!number) return;
-    const url = `https://wa.me/${number}?text=${encodeURIComponent(current.message)}`;
-    window.open(url, '_blank');
+    window.open(`https://wa.me/${number}?text=${encodeURIComponent(current.message)}`, '_blank');
     setShowConfirm(true);
   };
 
@@ -49,50 +57,26 @@ export default function SendAllModal({ reminders, token, onClose, onComplete }: 
     } finally {
       setLoading(false);
     }
-
-    if (currentIndex < queue.length - 1) {
-      setShowConfirm(false);
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      setShowConfirm(false);
-      setCompleted(true);
-      onComplete();
-    }
-  };
-
-  const handleNo = () => {
-    if (currentIndex < queue.length - 1) {
-      setShowConfirm(false);
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      setShowConfirm(false);
-      setCompleted(true);
-      onComplete();
-    }
+    advance();
   };
 
   const handleClose = () => {
-    if (!completed && currentIndex > 0) {
-      onComplete();
-    }
+    if (!completed && currentIndex > 0) onComplete();
     onClose();
   };
 
   if (completed) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-        <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6 text-center space-y-4">
-          <div className="w-12 h-12 mx-auto bg-emerald-50 rounded-full flex items-center justify-center">
-            <Check className="w-6 h-6 text-emerald-600" />
-          </div>
-          <p className="text-lg font-semibold text-slate-800">All reminders completed!</p>
-          <p className="text-sm text-slate-500">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/50 p-4 backdrop-blur-sm">
+        <div className="animate-rise w-full max-w-xs rounded-2xl bg-white p-6 text-center shadow-pop">
+          <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-50">
+            <PartyPopper className="h-6 w-6 text-emerald-600" />
+          </span>
+          <p className="mt-4 font-display text-lg font-bold text-ink-900">All caught up</p>
+          <p className="mt-1 text-sm text-ink-500">
             Processed {queue.length} reminder{queue.length !== 1 ? 's' : ''}.
           </p>
-          <button
-            onClick={handleClose}
-            className="px-6 py-2 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 transition"
-          >
+          <button onClick={handleClose} className="btn btn-primary mt-6 w-full">
             Done
           </button>
         </div>
@@ -101,104 +85,99 @@ export default function SendAllModal({ reminders, token, onClose, onComplete }: 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden">
-        <div className="flex items-center justify-between p-4 border-b border-slate-100">
-          <h2 className="text-lg font-bold text-slate-800">Send All Reminders</h2>
-          <button onClick={handleClose} className="text-slate-400 hover:text-slate-600">
-            <X className="w-5 h-5" />
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/50 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="animate-rise w-full max-w-md overflow-hidden rounded-t-2xl bg-white shadow-pop sm:rounded-2xl">
+        <div className="flex items-center justify-between border-b border-ink-100 px-5 py-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-ink-900">Send all reminders</h2>
+            <p className="text-xs text-ink-500">One student at a time</p>
+          </div>
+          <button onClick={handleClose} className="btn-icon" aria-label="Close">
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
-          <div className="flex items-center justify-between text-sm text-slate-500">
-            <span>Progress</span>
-            <span>{currentIndex + 1} of {queue.length}</span>
+        {/* Progress */}
+        <div className="px-5 pt-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-ink-500">
+            <span>
+              {currentIndex + 1} of {queue.length}
+            </span>
+            <span className="tabular">{Math.round((currentIndex / queue.length) * 100)}%</span>
           </div>
-
-          <div className="w-full bg-slate-100 rounded-full h-2">
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-200">
             <div
-              className="bg-primary-600 h-2 rounded-full transition-all duration-300"
-              style={{ width: `${((currentIndex) / queue.length) * 100}%` }}
+              className="h-full rounded-full bg-brand-600 transition-[width] duration-300"
+              style={{ width: `${(currentIndex / queue.length) * 100}%` }}
             />
           </div>
+        </div>
 
-          {!showConfirm && (
-            <div className="space-y-3">
-              <div className="bg-slate-50 rounded-lg p-4 space-y-2">
+        <div className="p-5">
+          {showConfirm ? (
+            <div className="py-4 text-center">
+              <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-50">
+                {loading ? (
+                  <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
+                ) : (
+                  <Check className="h-6 w-6 text-emerald-600" />
+                )}
+              </span>
+              <p className="mt-4 font-semibold text-ink-900">Message sent to {current?.student_name}?</p>
+              <div className="mt-6 flex gap-3">
+                <button onClick={advance} className="btn btn-secondary flex-1">
+                  No
+                </button>
+                <button onClick={handleYes} disabled={loading} className="btn btn-primary flex-1">
+                  {loading ? 'Saving...' : 'Yes, sent'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="rounded-xl border border-ink-200 bg-ink-50 p-4">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-slate-800">{current?.student_name}</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-600">
-                    Reminder #{current?.reminder_number}
+                  <span className="truncate font-semibold text-ink-900">{current?.student_name}</span>
+                  <span className="badge shrink-0 border-amber-200 bg-amber-50 text-amber-700">
+                    R{current?.reminder_number}
                   </span>
                 </div>
-                {current?.whatsapp && (
-                  <p className="text-sm text-slate-500">WhatsApp: {current.whatsapp}</p>
-                )}
+                <p className="mt-1 text-sm text-ink-500">
+                  {current?.whatsapp ? `+${current.whatsapp.replace(/\D/g, '')}` : 'No WhatsApp number on file'}
+                </p>
               </div>
 
-              <div className="flex gap-3">
+              <div className="mt-4 flex gap-3">
                 <button
                   onClick={openCurrent}
-                  className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition"
+                  disabled={!current?.whatsapp}
+                  className="btn btn-primary flex-1"
                 >
-                  <Send className="w-4 h-4" />
-                  Open WhatsApp
+                  <Send className="h-4 w-4" /> Open WhatsApp
                 </button>
-                <button
-                  onClick={handleNo}
-                  className="px-4 py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 transition"
-                >
+                <button onClick={advance} className="btn btn-secondary">
                   Skip
                 </button>
               </div>
-            </div>
-          )}
-
-          {showConfirm && (
-            <div className="text-center space-y-3 py-4">
-              <div className="w-12 h-12 mx-auto bg-emerald-50 rounded-full flex items-center justify-center">
-                {loading ? (
-                  <Loader2 className="w-6 h-6 text-emerald-600 animate-spin" />
-                ) : (
-                  <Check className="w-6 h-6 text-emerald-600" />
-                )}
-              </div>
-              <p className="text-slate-800 font-medium">Message sent?</p>
-              <div className="flex gap-3 justify-center">
-                <button
-                  onClick={handleNo}
-                  className="px-4 py-2 text-sm font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition"
-                >
-                  No
-                </button>
-                <button
-                  onClick={handleYes}
-                  disabled={loading}
-                  className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition disabled:opacity-50"
-                >
-                  {loading ? 'Saving...' : 'Yes'}
-                </button>
-              </div>
-            </div>
+            </>
           )}
         </div>
 
-        <div className="p-4 border-t border-slate-100 bg-slate-50">
+        <div className="border-t border-ink-100 bg-ink-50 px-5 py-4">
           <div className="flex flex-wrap gap-1.5">
-            {queue.map((_, i) => (
-              <div
-                key={i}
-                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-medium ${
+            {queue.map((r, i) => (
+              <span
+                key={r.id}
+                className={`grid h-6 w-6 place-items-center rounded-full text-[11px] font-semibold ${
                   i < currentIndex
                     ? 'bg-emerald-100 text-emerald-700'
                     : i === currentIndex
-                    ? 'bg-primary-100 text-primary-700 ring-2 ring-primary-300'
-                    : 'bg-slate-200 text-slate-500'
+                      ? 'bg-brand-100 text-brand-700 ring-2 ring-brand-400'
+                      : 'bg-ink-200 text-ink-500'
                 }`}
               >
-                {i < currentIndex ? <Check className="w-3 h-3" /> : i + 1}
-              </div>
+                {i < currentIndex ? <Check className="h-3 w-3" /> : i + 1}
+              </span>
             ))}
           </div>
         </div>

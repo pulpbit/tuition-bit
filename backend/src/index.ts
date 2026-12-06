@@ -128,7 +128,7 @@ api.get('/students/:id/fees', async (c) => {
   const studentId = c.req.param('id')
   
   // Get all payments for this student
-  const payments = await c.env.DB.prepare('SELECT * FROM payments WHERE student_id = ? ORDER BY payment_date DESC').bind(studentId).all()
+  const payments = await c.env.DB.prepare('SELECT * FROM payments WHERE student_id = ? ORDER BY payment_date DESC, created_at DESC').bind(studentId).all()
   
   return c.json({
     payments: payments.results
@@ -137,17 +137,140 @@ api.get('/students/:id/fees', async (c) => {
 
 api.post('/students/:id/payments', async (c) => {
   const auth = getAuth(c)
+  const tutorId = auth!.orgId || auth!.userId
   const studentId = c.req.param('id')
   const body = await c.req.json()
+  const billingPeriod = String(body.billing_period || '').trim()
+
+  const student = await c.env.DB.prepare('SELECT * FROM students WHERE id = ? AND tutor_id = ?').bind(studentId, tutorId).first()
+  if (!student) return c.json({ error: 'Student not found' }, 404)
+
+  if (!billingPeriod) return c.json({ error: 'Billing period is required' }, 400)
+
+  const paymentMode = String(body.payment_mode || 'Cash').trim()
+  if (!['Cash', 'Online'].includes(paymentMode)) return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+
+  const amount = Number(body.amount)
+  const monthlyFee = Number(student.monthly_fee)
+  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
+  if (amount !== monthlyFee) {
+    return c.json({ error: `Partial payments not allowed. Full monthly fee is ₹${monthlyFee}.` }, 400)
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM payments WHERE student_id = ? AND billing_period = ?'
+  ).bind(studentId, billingPeriod).first()
+  if (existing) {
+    return c.json({ error: `A payment already exists for ${billingPeriod}. Use edit to modify it instead of adding a duplicate.` }, 409)
+  }
+
   const paymentId = (globalThis as any).crypto.randomUUID()
   const today = new Date().toISOString()
   
   await c.env.DB.prepare(
-    'INSERT INTO payments (id, student_id, amount, payment_date, billing_period, notes) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(paymentId, studentId, body.amount, today, body.billing_period, body.notes || '').run()
+    'INSERT INTO payments (id, student_id, amount, payment_date, billing_period, payment_mode, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(paymentId, studentId, amount, today, billingPeriod, paymentMode, body.notes || '').run()
   
-  return c.json({ message: 'Payment recorded successfully' })
+  return c.json({ id: paymentId, message: 'Payment recorded successfully' })
 })
+
+api.put('/payments/:id', async (c) => {
+  const auth = getAuth(c)
+  const tutorId = auth!.orgId || auth!.userId
+  const paymentId = c.req.param('id')
+  const body = await c.req.json()
+  const billingPeriod = String(body.billing_period || '').trim()
+
+  const payment = await c.env.DB.prepare(
+    'SELECT p.* FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?'
+  ).bind(paymentId, tutorId).first()
+  if (!payment) return c.json({ error: 'Payment not found' }, 404)
+
+  if (!billingPeriod) return c.json({ error: 'Billing period is required' }, 400)
+
+  const paymentMode = String(body.payment_mode || 'Cash').trim()
+  if (!['Cash', 'Online'].includes(paymentMode)) return c.json({ error: 'Payment mode must be Cash or Online' }, 400)
+
+  const student = await c.env.DB.prepare('SELECT * FROM students WHERE id = ? AND tutor_id = ?').bind(payment.student_id, tutorId).first()
+  const monthlyFee = Number(student?.monthly_fee || 0)
+  const amount = Number(body.amount)
+  if (!amount || amount <= 0) return c.json({ error: 'Amount must be greater than 0' }, 400)
+  if (amount !== monthlyFee) {
+    return c.json({ error: `Partial payments not allowed. Full monthly fee is ₹${monthlyFee}.` }, 400)
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM payments WHERE student_id = ? AND billing_period = ? AND id != ?'
+  ).bind(payment.student_id, billingPeriod, paymentId).first()
+  if (existing) {
+    return c.json({ error: `A payment already exists for ${billingPeriod}. Choose a different period.` }, 409)
+  }
+
+  await c.env.DB.prepare(
+    'UPDATE payments SET amount = ?, billing_period = ?, payment_mode = ?, notes = ? WHERE id = ?'
+  ).bind(amount, billingPeriod, paymentMode, body.notes || '', paymentId).run()
+
+  return c.json({ message: 'Payment updated successfully' })
+})
+
+api.delete('/payments/:id', async (c) => {
+  const auth = getAuth(c)
+  const tutorId = auth!.orgId || auth!.userId
+  const paymentId = c.req.param('id')
+
+  const payment = await c.env.DB.prepare(
+    'SELECT p.id FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?'
+  ).bind(paymentId, tutorId).first()
+  if (!payment) return c.json({ error: 'Payment not found' }, 404)
+
+  await c.env.DB.prepare('DELETE FROM payments WHERE id = ?').bind(paymentId).run()
+
+  return c.json({ message: 'Payment deleted successfully' })
+})
+
+const MONTH_NUMBERS: Record<string, string> = {
+  january: '01', jan: '01',
+  february: '02', feb: '02',
+  march: '03', mar: '03',
+  april: '04', apr: '04',
+  may: '05',
+  june: '06', jun: '06',
+  july: '07', jul: '07',
+  august: '08', aug: '08',
+  september: '09', sep: '09', sept: '09',
+  october: '10', oct: '10',
+  november: '11', nov: '11',
+  december: '12', dec: '12',
+}
+
+// billing_period has been stored as free text ("2026-10", "October 2026", "11/2026").
+// Normalise to a single YYYY-MM key so a payment is only ever counted once, in one month.
+const toMonthKey = (billingPeriod: unknown, paymentDate: unknown): string | null => {
+  const raw = String(billingPeriod ?? '').trim()
+
+  // Already canonical: 2026-10 or 2026-10-01
+  if (/^\d{4}-\d{2}/.test(raw)) return raw.slice(0, 7)
+
+  // Month name + year: "October 2026", "oct 2026", "Sept-2026"
+  const named = /^([A-Za-z]+)\s*[-,'/]?\s*(\d{4})$/.exec(raw)
+  if (named) {
+    const month = MONTH_NUMBERS[named[1].toLowerCase()]
+    if (month) return `${named[2]}-${month}`
+  }
+
+  // Numeric month + year: "11/2026", "11-2026", "11 2026"
+  const numeric = /^(\d{1,2})\s*[-,'/ ]\s*(\d{4})$/.exec(raw)
+  if (numeric) {
+    const month = Number(numeric[1])
+    if (month >= 1 && month <= 12) return `${numeric[2]}-${String(month).padStart(2, '0')}`
+  }
+
+  // Fall back to when the payment was recorded.
+  const fallback = String(paymentDate ?? '').trim()
+  if (/^\d{4}-\d{2}/.test(fallback)) return fallback.slice(0, 7)
+
+  return null
+}
 
 const monthsDue = (joinDate: Date, now: Date) => {
   // Fees become due on the day before the monthly anniversary.
@@ -268,15 +391,47 @@ api.get('/metrics', async (c) => {
   let totalDue = 0
 
   const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  // Sum payments only for this tutor (join to students).
-  const thisMonthPayments = await c.env.DB.prepare(
-    `SELECT SUM(p.amount) as total
+
+  // Collection split by payment mode, for this month plus the previous 5.
+  // Requires migration 0003 (payments.payment_mode).
+  const trendKeys: string[] = []
+  for (let back = 5; back >= 0; back--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 1)
+    trendKeys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
+  }
+  const trend = new Map(trendKeys.map((key) => [key, { month: key, cash: 0, online: 0, total: 0 }]))
+
+  const scopedPayments = await c.env.DB.prepare(
+    `SELECT p.billing_period, p.payment_date, p.payment_mode, p.amount
      FROM payments p
      JOIN students s ON p.student_id = s.id
-     WHERE s.tutor_id = ?
-       AND (p.billing_period LIKE ? OR substr(p.payment_date, 1, 7) = ?)`
-  ).bind(tutorId, `%${thisMonthKey}%`, thisMonthKey).first('total')
-  totalFeeCollectedThisMonth = Number(thisMonthPayments || 0)
+     WHERE s.tutor_id = ?`
+  ).bind(tutorId).all()
+
+  let cashThisMonth = 0
+  let onlineThisMonth = 0
+
+  for (const row of scopedPayments.results as any[]) {
+    const key = toMonthKey(row.billing_period, row.payment_date)
+    if (!key) continue
+
+    const amount = Number(row.amount || 0)
+    const isOnline = String(row.payment_mode || 'Cash').toLowerCase() === 'online'
+
+    const bucket = trend.get(key)
+    if (bucket) {
+      if (isOnline) bucket.online += amount
+      else bucket.cash += amount
+      bucket.total += amount
+    }
+
+    if (key === thisMonthKey) {
+      if (isOnline) onlineThisMonth += amount
+      else cashThisMonth += amount
+    }
+  }
+
+  totalFeeCollectedThisMonth = cashThisMonth + onlineThisMonth
 
   for (const student of students.results as any[]) {
     const joinDate = new Date(student.joining_date)
@@ -296,8 +451,12 @@ api.get('/metrics', async (c) => {
     totalStudents: studentsCount,
     activeStudents: studentsCount,
     feeCollected: totalFeeCollectedThisMonth,
+    feeCollectedCash: cashThisMonth,
+    feeCollectedOnline: onlineThisMonth,
     feeDue: totalDue,
-    overdue: overdueCount
+    overdue: overdueCount,
+    month: thisMonthKey,
+    collectionTrend: trendKeys.map((key) => trend.get(key))
   })
 })
 
