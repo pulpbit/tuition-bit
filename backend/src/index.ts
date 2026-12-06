@@ -25,14 +25,51 @@ type Bindings = {
   CLERK_SECRET_KEY: string
   ADMIN_USER_IDS?: string
   ADMIN_EMAILS?: string
+  CORS_ORIGINS?: string
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
 
-app.use('*', cors({
-  origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'https://tuition-bit.pages.dev'],
-  allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-}))
+// Production Pages project serves every deployment from a subdomain
+// (<hash>.tuition-bit.pages.dev); `*.tuition-bit.pages.dev` is the main alias.
+const DEFAULT_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'https://tuition-bit.pages.dev',
+  'https://www.tuition-bit.pages.dev',
+]
+const PRODUCTION_ORIGIN = /^https:\/\/([a-z0-9-]+\.)?tuition-bit\.pages\.dev$/
+
+const allowedOrigin = (origin: string, extra: string[]): string | null => {
+  if (!origin) return null
+  if (PRODUCTION_ORIGIN.test(origin)) return origin
+  if (DEFAULT_ORIGINS.includes(origin)) return origin
+  return extra.includes(origin) ? origin : null
+}
+
+/**
+ * Only answer cross-origin requests from the app. Omitting the header for any
+ * other origin keeps its preflight from succeeding and makes a denied call
+ * fail in the browser instead of leaking data to another site (echoing `''`
+ * back would let the foreign origin through). Same-origin and server-to-server
+ * requests have no Origin header and pass straight through to the routes.
+ */
+app.use('*', async (c, next) => {
+  const extra = String(c.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const origin = c.req.header('Origin') || ''
+  if (origin && !allowedOrigin(origin, extra)) {
+    await next()
+    return
+  }
+  return cors({
+    origin: (requestOrigin) => allowedOrigin(requestOrigin, extra) || '',
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowHeaders: ['Authorization', 'Content-Type'],
+  })(c, next)
+})
 
 app.use('*', clerkMiddleware())
 
