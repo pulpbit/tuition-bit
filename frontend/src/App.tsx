@@ -21,15 +21,15 @@ const highlights = [
 function LandingPage() {
   return (
     <div className="min-h-screen overflow-x-clip bg-white">
-      <div className="mx-auto grid min-h-screen max-w-6xl items-center gap-10 px-4 py-8 sm:px-6 sm:py-12 lg:grid-cols-2 lg:gap-16 lg:py-24">
+      <div className="mx-auto grid min-h-screen max-w-6xl grid-cols-1 items-center gap-10 px-4 py-8 sm:px-6 sm:py-12 lg:grid-cols-2 lg:gap-16 lg:py-24">
         {/* Auth card — first on phones so signing in never needs scrolling */}
-        <div className="animate-rise order-1 lg:order-2 lg:justify-self-end">
-          <div className="relative mx-auto w-full max-w-md">
+        <div className="animate-rise order-1 min-w-0 lg:order-2 lg:justify-self-end">
+          <div className="signin-card relative mx-auto w-full max-w-md">
             <div
               className="absolute -inset-2 rounded-[2rem] bg-gradient-to-tr from-brand-100 via-transparent to-brand-50 blur-2xl sm:-inset-4"
               aria-hidden="true"
             />
-            <div className="card relative overflow-hidden p-5 sm:p-8">
+            <div className="card relative px-4 pt-5 pb-4 sm:px-6 sm:pt-8 sm:pb-6">
               <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-brand-500 to-brand-400" />
               <div className="flex items-center gap-3">
                 <span className="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-brand-400 to-brand-600 shadow-lg shadow-brand-600/25">
@@ -43,11 +43,11 @@ function LandingPage() {
                 </div>
               </div>
 
-              <div className="mt-5 w-full max-w-full overflow-x-hidden [&_.cl-rootBox]:w-full [&_button]:w-full [&_button]:justify-center [&_button]:rounded-xl [&_button]:bg-brand-600 [&_button]:py-2.5 [&_button]:font-semibold [&_button]:shadow-sm [&_button:hover]:bg-brand-700 [&_input]:w-full [&_input]:rounded-xl [&_input]:border [&_input]:border-ink-200 [&_input]:px-3.5 [&_input]:py-2.5 [&_label]:text-sm [&_label]:font-medium sm:mt-8">
+              <div className="signin-clerk mt-4 w-full max-w-full overflow-x-hidden [&_input]:w-full [&_label]:text-sm [&_label]:font-medium sm:mt-6">
                 <SignIn routing="hash" />
               </div>
 
-              <p className="mt-5 text-center text-xs text-ink-400">
+              <p className="mt-4 text-center text-xs text-ink-400">
                 Your data stays private and encrypted.
               </p>
             </div>
@@ -55,7 +55,7 @@ function LandingPage() {
         </div>
 
         {/* Pitch */}
-        <div className="animate-rise order-2 lg:order-1">
+        <div className="animate-rise order-2 min-w-0 lg:order-1">
           <div className="inline-flex items-center gap-2 rounded-full bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-100">
             <Sparkles className="h-3.5 w-3.5" />
             Built for Indian tutors

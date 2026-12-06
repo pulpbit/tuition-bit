@@ -62,6 +62,60 @@
   100% { transform: translateX(100%); }
 }
 
+/* ------------------------------------------------------------------ */
+/* Sign-in card (Clerk) layout                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Clerk's built-in card already draws its own border and shadow. Our `.card`
+ * also covers the whole sign-in area, which produced a visible inner "box
+ * within a box". Let Clerk's card be the card; ours just supplies the frame
+ * and header above it.
+ */
+.signin-card .card {
+  padding: 1rem;
+  overflow: visible;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (min-width: 640px) {
+  .signin-card .card {
+    padding: 1.5rem;
+  }
+}
+
+.signin-card .cl-card {
+  border-radius: 0.75rem;
+}
+
+/* Keep Clerk's internal padding comfortable but not excessive on phones. */
+.signin-card .cl-cardBox,
+.signin-card .cl-card {
+  max-width: 100%;
+}
+
+/* Clerk's element renders below our header, so it needs a bounded width. */
+.signin-clerk,
+.signin-clerk > div {
+  width: 100%;
+  max-width: 100%;
+}
+
+/*
+ * Pin the show/hide-password eye to the right edge of the field. Clerk's
+ * stylesheet gives it an absolute position without a width, so it stretched
+ * across the whole input and its icon was centred over the placeholder text.
+ * Scoped to this element only, so nothing else in the widget changes.
+ */
+.signin-card .cl-formFieldInputShowPasswordButton {
+  width: auto;
+  left: auto;
+  right: 0;
+  flex: 0 0 auto;
+}
+
 @layer base {
   html {
     -webkit-tap-highlight-color: transparent;
