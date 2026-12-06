@@ -1,13 +1,18 @@
-const CACHE_NAME = 'tuition-bit-cache-v1';
+const CACHE_NAME = 'tuition-bit-cache-v2';
 
-self.addEventListener('install', (event) => {
+// Old builds cached the shell and app bundles without revalidation. Serve the
+// network first and keep only a small, fresh fallback so a deploy is visible
+// on the next load (stale caches were showing an outdated sign-in page).
+const CACHEABLE = ['style', 'script', 'image', 'font'];
+
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.map((key) => (key === CACHE_NAME ? null : caches.delete(key))))
+      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
     )
   );
   self.clients.claim();
@@ -15,43 +20,25 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  // Only cache GET requests
   if (request.method !== 'GET') return;
 
-  // API calls: network-first, don't cache sensitive auth responses
-  if (request.url.includes('/api/')) {
-    event.respondWith(
-      fetch(request).catch(() => caches.match(request))
-    );
-    return;
-  }
+  // Never intercept auth or API traffic.
+  if (request.url.includes('/api/')) return;
 
-  // Navigation requests: network-first, fallback to cache
-  if (request.mode === 'navigate') {
+  // Navigations always go to the network so a new deploy is picked up.
+  if (request.mode === 'navigate') return;
+
+  if (CACHEABLE.includes(request.destination)) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
           return response;
         })
         .catch(() => caches.match(request))
-    );
-    return;
-  }
-
-  // Static assets: cache-first
-  if (['style', 'script', 'image', 'font'].includes(request.destination)) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          return response;
-        });
-      })
     );
   }
 });
