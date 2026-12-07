@@ -16,6 +16,8 @@ interface ChildForm {
   id?: string;
   name: string;
   class_name: string;
+  school: string;
+  board: string;
   status?: string;
 }
 
@@ -23,8 +25,6 @@ const today = () => new Date().toISOString().split('T')[0];
 
 const EMPTY = {
   name: '',
-  school: '',
-  board: '',
   whatsapp: '',
   monthly_fee: '',
   joining_date: today(),
@@ -41,7 +41,9 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formData, setFormData] = useState(EMPTY);
-  const [children, setChildren] = useState<ChildForm[]>([{ name: '', class_name: '' }]);
+  const [children, setChildren] = useState<ChildForm[]>([
+    { name: '', class_name: '', school: '', board: '' },
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -49,14 +51,12 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
 
     if (!student) {
       setFormData({ ...EMPTY, joining_date: today() });
-      setChildren([{ name: '', class_name: '' }]);
+      setChildren([{ name: '', class_name: '', school: '', board: '' }]);
       return;
     }
 
     setFormData({
       name: student.name ?? '',
-      school: student.school ?? '',
-      board: student.board ?? '',
       whatsapp: indianMobileDigits(student.whatsapp ?? ''),
       monthly_fee: String(student.monthly_fee ?? ''),
       joining_date: String(student.joining_date ?? '').slice(0, 10),
@@ -68,6 +68,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
           id: member.id,
           name: member.name,
           class_name: member.class_name,
+          school: member.school ?? student.school ?? '',
+          board: member.board ?? '',
           status: member.status,
         })),
       );
@@ -78,6 +80,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
         (names.length > 0 ? names : ['']).map((name, index) => ({
           name,
           class_name: classes[index] || classes[classes.length - 1] || '',
+          school: student.school ?? '',
+          board: student.board ?? '',
         })),
       );
     }
@@ -110,7 +114,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
   };
 
   const addChild = () => {
-    setChildren((prev) => [...prev, { name: '', class_name: '' }]);
+    setChildren((prev) => [...prev, { name: '', class_name: '', school: '', board: '' }]);
   };
 
   const removeChild = (index: number) => {
@@ -121,15 +125,17 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
     e.preventDefault();
     setError(null);
 
-    const validChildren = children.filter((child) => child.name.trim() && child.class_name.trim());
+    const validChildren = children.filter(
+      (child) => child.name.trim() && child.class_name.trim() && child.school.trim(),
+    );
     if (validChildren.length === 0) {
-      setError('Add at least one child with a name and class.');
+      setError('Add at least one child with a name, class, and school.');
       return;
     }
 
-    const activeClasses = validChildren
-      .filter((child) => (child.status || 'active') === 'active')
-      .map((child) => child.class_name.trim());
+    const activeChildren = validChildren.filter((child) => (child.status || 'active') === 'active');
+    const accountChildren = activeChildren.length > 0 ? activeChildren : validChildren;
+    const activeClasses = accountChildren.map((child) => child.class_name.trim());
     const allClasses = validChildren.map((child) => child.class_name.trim());
     const accountName = formData.name.trim() || validChildren.map((child) => child.name.trim()).join(' | ');
 
@@ -139,6 +145,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
       const url = student ? `${API_URL}/api/students/${student.id}` : `${API_URL}/api/students`;
       const payload = {
         ...formData,
+        school: accountChildren[0].school.trim(),
+        board: accountChildren[0].board.trim(),
         monthly_fee: Number(formData.monthly_fee || 0),
         whatsapp: formData.whatsapp ? `+91${formData.whatsapp}` : '',
         name: accountName,
@@ -147,6 +155,8 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
           ...(child.id ? { id: child.id } : {}),
           name: child.name.trim(),
           class_name: child.class_name.trim(),
+          school: child.school.trim(),
+          board: child.board.trim(),
           status: child.status || 'active',
         })),
       };
@@ -224,37 +234,53 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
                   <Plus className="h-3.5 w-3.5" /> Add child
                 </button>
               </div>
+              <p className="mt-1 text-xs text-ink-400">Enter each child’s school and board separately. Board is optional.</p>
 
               <div className="mt-2 space-y-2">
                 {children.map((child, index) => (
-                  <div key={child.id || `new-${index}`} className="flex items-end gap-2 rounded-xl bg-ink-50 p-3">
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor={`child-name-${index}`} className="sr-only">Child name</label>
+                  <div key={child.id || `new-${index}`} className="flex items-start gap-2 rounded-xl bg-ink-50 p-3">
+                    <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
                       <input
                         id={`child-name-${index}`}
                         value={child.name}
                         onChange={(e) => updateChild(index, { name: e.target.value })}
-                        className="input"
+                        aria-label="Child name"
+                        className="input col-span-2"
                         placeholder="Child name"
                         required
                       />
-                    </div>
-                    <div className="w-24 shrink-0">
-                      <label htmlFor={`child-class-${index}`} className="sr-only">Class</label>
                       <input
                         id={`child-class-${index}`}
                         value={child.class_name}
                         onChange={(e) => updateChild(index, { class_name: e.target.value })}
                         className="input"
+                        aria-label="Class"
                         placeholder="Class"
                         required
+                      />
+                      <input
+                        id={`child-school-${index}`}
+                        value={child.school}
+                        onChange={(e) => updateChild(index, { school: e.target.value })}
+                        className="input"
+                        aria-label="School"
+                        placeholder="School"
+                        required
+                      />
+                      <input
+                        id={`child-board-${index}`}
+                        value={child.board}
+                        onChange={(e) => updateChild(index, { board: e.target.value })}
+                        className="input col-span-2"
+                        aria-label="Board (optional)"
+                        placeholder="Board (optional, e.g. CBSE)"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => removeChild(index)}
                       disabled={Boolean(child.id) || children.length === 1}
-                      className="btn-icon mb-0.5 shrink-0 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                      className="btn-icon shrink-0 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
                       aria-label={`Remove ${child.name || 'child'}`}
                       title={child.id ? 'Use Promote → Left to keep this child’s history' : 'Remove'}
                     >
@@ -271,16 +297,6 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
             </div>
 
             <div className="grid gap-5 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label htmlFor="s-school" className="label">School</label>
-                <input id="s-school" required name="school" value={formData.school} onChange={handleChange} className="input" placeholder="e.g. Delhi Public School" />
-              </div>
-
-              <div>
-                <label htmlFor="s-board" className="label">Board <span className="font-normal text-ink-400 normal-case">(optional)</span></label>
-                <input id="s-board" name="board" value={formData.board} onChange={handleChange} className="input" placeholder="e.g. CBSE" />
-              </div>
-
               <div>
                 <label htmlFor="s-fee" className="label">Monthly fee (whole family)</label>
                 <div className="relative">

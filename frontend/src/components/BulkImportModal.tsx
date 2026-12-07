@@ -11,22 +11,24 @@ interface BulkImportModalProps {
 
 const SAMPLE = `[
   {
-    "name": "Aarav Sharma",
-    "class_name": "10th",
-    "school": "Delhi Public School",
-    "board": "CBSE",
+    "name": "Sharma Family",
+    "members": [
+      {
+        "name": "Aarav Sharma",
+        "class_name": "10th",
+        "school": "Delhi Public School",
+        "board": "CBSE"
+      },
+      {
+        "name": "Anika Sharma",
+        "class_name": "8th",
+        "school": "St Mary's High",
+        "board": "ICSE"
+      }
+    ],
     "whatsapp": "+919876543210",
-    "monthly_fee": 2000,
+    "monthly_fee": 3500,
     "joining_date": "2026-01-15"
-  },
-  {
-    "name": "Sara Ahmed",
-    "class_name": "8th",
-    "school": "St Mary's High",
-    "board": "ICSE",
-    "whatsapp": "+919876543211",
-    "monthly_fee": 1500,
-    "joining_date": "2026-02-01"
   }
 ]`;
 
@@ -167,11 +169,15 @@ export default function BulkImportModal({ isOpen, onClose, onSuccess }: BulkImpo
               <dl className="grid gap-3 rounded-xl bg-ink-50 p-4 text-xs sm:grid-cols-2">
                 <div>
                   <dt className="font-bold text-ink-800">Required</dt>
-                  <dd className="mt-1 text-ink-600">name, class_name, school, monthly_fee, joining_date</dd>
+                  <dd className="mt-1 text-ink-600">
+                    name, members (each needs name, class_name, school), monthly_fee, joining_date
+                  </dd>
                 </div>
                 <div>
                   <dt className="font-bold text-ink-800">Optional</dt>
-                  <dd className="mt-1 text-ink-600">board, whatsapp</dd>
+                  <dd className="mt-1 text-ink-600">
+                    members[*].board, whatsapp. Older imports with family-level class_name/school/board still work.
+                  </dd>
                 </div>
               </dl>
             </div>

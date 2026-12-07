@@ -217,6 +217,22 @@ function studentPayload(student: LedgerStudent) {
   }
 }
 
+async function saveMemberAcademics(
+  db: any,
+  memberId: string,
+  school: string,
+  board: string | null,
+): Promise<void> {
+  await db.prepare(
+    `INSERT INTO student_member_academics (member_id, school, board)
+     VALUES (?, ?, ?)
+     ON CONFLICT(member_id) DO UPDATE SET
+       school = excluded.school,
+       board = excluded.board,
+       updated_at = CURRENT_TIMESTAMP`,
+  ).bind(memberId, school, board).run()
+}
+
 /* ------------------------------------------------------------------ */
 /* Students                                                            */
 /* ------------------------------------------------------------------ */
@@ -233,15 +249,13 @@ api.post('/students', async (c) => {
   const id = newId()
   const joiningDate = String(body.joining_date || todayISO()).slice(0, 10)
 
-  await c.env.DB.prepare(
-    `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
-  ).bind(
-    id, tutorId, body.name, body.class_name, body.school, body.board || null,
-    body.whatsapp || null, Number(body.monthly_fee || 0), joiningDate,
-  ).run()
-
-  const members: Array<{ name: string; class_name: string; status?: string }> =
+  const members: Array<{
+    name: string
+    class_name: string
+    status?: string
+    school?: string
+    board?: string | null
+  }> =
     Array.isArray(body.members) && body.members.length > 0
       ? body.members
       : String(body.name || '')
@@ -251,12 +265,35 @@ api.post('/students', async (c) => {
             class_name: String(body.class_name || '').split('|')[index]?.trim() || '',
           }))
           .filter((member) => member.name)
+  const memberDetails = members.map((member) => ({
+    ...member,
+    school: String(member.school === undefined ? body.school ?? '' : member.school).trim(),
+    board: String(member.board === undefined ? body.board ?? '' : member.board ?? '').trim() || null,
+  }))
+  if (memberDetails.length === 0 || memberDetails.some((member) => !member.name.trim() || !member.class_name.trim())) {
+    return c.json({ error: 'Add at least one child with a name and class.' }, 400)
+  }
+  if (memberDetails.some((member) => !member.school)) {
+    return c.json({ error: 'School is required for every child.' }, 400)
+  }
+  const accountSchool = String(body.school || memberDetails[0].school).trim()
+  const accountBoard = String(body.board ?? memberDetails[0].board ?? '').trim() || null
 
-  for (const member of members) {
+  await c.env.DB.prepare(
+    `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+  ).bind(
+    id, tutorId, body.name, body.class_name, accountSchool, accountBoard,
+    body.whatsapp || null, Number(body.monthly_fee || 0), joiningDate,
+  ).run()
+
+  for (const member of memberDetails) {
+    const memberId = newId()
     await c.env.DB.prepare(
       `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
        VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(newId(), id, member.name, member.class_name, member.status || 'active', joiningDate).run()
+    ).bind(memberId, id, member.name.trim(), member.class_name.trim(), member.status || 'active', joiningDate).run()
+    await saveMemberAcademics(c.env.DB, memberId, member.school, member.board)
   }
 
   await c.env.DB.prepare(
@@ -274,7 +311,39 @@ api.post('/students/bulk', async (c) => {
   let inserted = 0
 
   for (const s of students) {
-    if (!s.name || !s.class_name || !s.school || !s.monthly_fee || !s.joining_date) continue
+    const childRows = Array.isArray(s.members) && s.members.length > 0
+      ? s.members
+      : String(s.name || '')
+          .split('|')
+          .map((name: string, index: number) => ({
+            name: name.trim(),
+            class_name: String(s.class_name || '').split('|')[index]?.trim() || '',
+          }))
+          .filter((member: { name: string }) => member.name)
+    const memberDetails = childRows.map((member: {
+      name: string
+      class_name: string
+      school?: string
+      board?: string | null
+      status?: string
+    }) => ({
+      ...member,
+      school: String(member.school === undefined ? s.school ?? '' : member.school).trim(),
+      board: String(member.board === undefined ? s.board ?? '' : member.board ?? '').trim() || null,
+    }))
+    const accountSchool = String(s.school || memberDetails[0]?.school || '').trim()
+    const accountClass = String(s.class_name || memberDetails.map((member: { class_name: string }) => member.class_name).join(' | ')).trim()
+    if (
+      !s.name
+      || !accountClass
+      || !accountSchool
+      || !s.monthly_fee
+      || !s.joining_date
+      || memberDetails.length === 0
+      || memberDetails.some((member: { name: string; class_name: string; school: string }) =>
+        !member.name.trim() || !member.class_name.trim() || !member.school)
+    ) continue
+
     const id = newId()
     const joiningDate = String(s.joining_date).slice(0, 10)
 
@@ -282,23 +351,23 @@ api.post('/students/bulk', async (c) => {
       `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     ).bind(
-      id, tutorId, s.name, s.class_name, s.school, s.board || null,
+      id, tutorId, s.name, accountClass, accountSchool, String(s.board ?? memberDetails[0].board ?? '').trim() || null,
       s.whatsapp || null, Number(s.monthly_fee), joiningDate,
     ).run()
 
-    const names = String(s.name).split('|').map((name: string) => name.trim()).filter(Boolean)
-    const classes = String(s.class_name).split('|').map((cls: string) => cls.trim())
-    for (let index = 0; index < names.length; index++) {
+    for (const member of memberDetails) {
+      const memberId = newId()
       await c.env.DB.prepare(
         `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
          VALUES (?, ?, ?, ?, 'active', ?)`,
-      ).bind(newId(), id, names[index], classes[index] || classes[classes.length - 1] || '', joiningDate).run()
+      ).bind(memberId, id, member.name.trim(), member.class_name.trim(), joiningDate).run()
+      await saveMemberAcademics(c.env.DB, memberId, member.school, member.board)
     }
 
     await c.env.DB.prepare(
       `INSERT INTO student_enrollments (id, student_id, start_date, monthly_fee, class_snapshot, review_status)
        VALUES (?, ?, ?, ?, ?, 'confirmed')`,
-    ).bind(newId(), id, joiningDate, Number(s.monthly_fee), s.class_name).run()
+    ).bind(newId(), id, joiningDate, Number(s.monthly_fee), accountClass).run()
 
     inserted++
   }
@@ -324,6 +393,40 @@ api.put('/students/:id', async (c) => {
   const joiningDate = String(body.joining_date || student.joining_date).slice(0, 10)
   const newFee = Number(body.monthly_fee ?? student.monthly_fee)
   const activeEnrollment = student.enrollments.find((enrollment) => !enrollment.end_date)
+  const memberDetails = Array.isArray(body.members)
+    ? body.members.map((member: {
+        id?: string
+        name: string
+        class_name: string
+        status?: string
+        school?: string
+        board?: string | null
+      }) => {
+        const existing = student.members.find((item) => item.id === member.id)
+        return {
+          ...member,
+          school: String(
+            member.school === undefined
+              ? existing?.school ?? body.school ?? student.school ?? ''
+              : member.school,
+          ).trim(),
+          board: String(
+            member.board === undefined
+              ? existing?.board ?? body.board ?? student.board ?? ''
+              : member.board ?? '',
+          ).trim() || null,
+        }
+      })
+    : null
+  if (memberDetails && memberDetails.some((member: { name: string; class_name: string; school: string }) =>
+    !member.name.trim() || !member.class_name.trim() || !member.school)
+  ) {
+    return c.json({ error: 'Every child must have a name, class, and school.' }, 400)
+  }
+  const accountSchool = String(
+    body.school || memberDetails?.find((member: { school: string }) => member.school)?.school || student.school,
+  ).trim()
+  const accountBoard = String(body.board ?? memberDetails?.[0]?.board ?? student.board ?? '').trim() || null
 
   // The joining date is part of the billing history. Once an enrollment exists
   // it can never be rewritten by a normal edit; use leave/resume or the setup
@@ -335,29 +438,31 @@ api.put('/students/:id', async (c) => {
      SET name = ?, class_name = ?, school = ?, board = ?, whatsapp = ?, monthly_fee = ?, joining_date = ?
      WHERE id = ? AND tutor_id = ?`,
   ).bind(
-    body.name, body.class_name, body.school, body.board || null, body.whatsapp || null,
+    body.name, body.class_name, accountSchool, accountBoard, body.whatsapp || null,
     newFee, safeJoiningDate, id, tutorId,
   ).run()
 
-  if (Array.isArray(body.members)) {
-    for (const member of body.members) {
+  if (memberDetails) {
+    for (const member of memberDetails) {
       if (!member?.name) continue
       const status = ['active', 'on_leave', 'left', 'graduated'].includes(member.status)
         ? member.status
         : 'active'
 
       if (!member.id) {
+        const memberId = newId()
         await c.env.DB.prepare(
           `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
            VALUES (?, ?, ?, ?, ?, ?)`,
         ).bind(
-          newId(),
+          memberId,
           id,
           String(member.name).trim(),
           String(member.class_name || '').trim(),
           status,
           formatDate(todayDate()),
         ).run()
+        await saveMemberAcademics(c.env.DB, memberId, member.school, member.board)
         continue
       }
 
@@ -372,6 +477,7 @@ api.put('/students/:id', async (c) => {
         member.id,
         id,
       ).run()
+      await saveMemberAcademics(c.env.DB, member.id, member.school, member.board)
     }
   } else {
     const names = String(body.name || '').split('|').map((name: string) => name.trim()).filter(Boolean)

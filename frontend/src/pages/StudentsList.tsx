@@ -85,7 +85,12 @@ export default function StudentsList() {
       if (tab !== 'all' && status !== tab) return false;
       if (!q) return true;
       return [student.name, student.class_name, student.school, student.board, student.whatsapp]
-        .concat((student.members || []).flatMap((member) => [member.name, member.class_name]))
+        .concat((student.members || []).flatMap((member) => [
+          member.name,
+          member.class_name,
+          member.school,
+          member.board ?? '',
+        ]))
         .filter(Boolean)
         .some((field) => String(field).toLowerCase().includes(q));
     });
@@ -298,6 +303,7 @@ export default function StudentsList() {
                 <tbody>
                   {visible.map((student) => {
                     const status = (student.accountStatus || 'active') as AccountStatus;
+                    const schools = [...new Set((student.members || []).map((member) => member.school).filter(Boolean))];
                     return (
                       <tr key={student.id} className="table-row">
                         <td>
@@ -309,7 +315,9 @@ export default function StudentsList() {
                               <span className="block truncate font-semibold text-ink-900 group-hover/name:text-brand-700">
                                 {student.name}
                               </span>
-                              <span className="block truncate text-xs text-ink-500">{student.school}</span>
+                              <span className="block truncate text-xs text-ink-500">
+                                {schools.join(', ') || student.school}
+                              </span>
                             </span>
                           </Link>
                         </td>
@@ -317,7 +325,7 @@ export default function StudentsList() {
                           <div className="flex max-w-[15rem] flex-wrap gap-1">
                             {(student.members || []).map((member) => (
                               <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
-                                {member.name} · {member.class_name}
+                                {[member.name, member.class_name, member.school, member.board].filter(Boolean).join(' · ')}
                               </span>
                             ))}
                             {(!student.members || student.members.length === 0) && (
@@ -373,6 +381,7 @@ export default function StudentsList() {
             <ul className="divide-y divide-ink-100 md:hidden">
               {visible.map((student) => {
                 const status = (student.accountStatus || 'active') as AccountStatus;
+                const schools = [...new Set((student.members || []).map((member) => member.school).filter(Boolean))];
                 return (
                   <li key={student.id} className="p-4">
                     <div className="flex items-start gap-3">
@@ -383,12 +392,12 @@ export default function StudentsList() {
                         <Link to={`/students/${student.id}`} className="block truncate font-semibold text-ink-900">
                           {student.name}
                         </Link>
-                        <p className="truncate text-xs text-ink-500">{student.school}</p>
+                        <p className="truncate text-xs text-ink-500">{schools.join(', ') || student.school}</p>
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           <span className={`badge ${STATUS_TONE[status]}`}>{status.replace('_', ' ')}</span>
                           {(student.members || []).slice(0, 3).map((member) => (
                             <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
-                              {member.name} · {member.class_name}
+                              {[member.name, member.class_name, member.school, member.board].filter(Boolean).join(' · ')}
                             </span>
                           ))}
                         </div>

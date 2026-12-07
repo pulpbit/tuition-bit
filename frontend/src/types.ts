@@ -6,6 +6,8 @@ export interface Member {
   student_id: string;
   name: string;
   class_name: string;
+  school: string;
+  board?: string | null;
   status: MemberStatus;
   joined_on?: string | null;
   left_on?: string | null;

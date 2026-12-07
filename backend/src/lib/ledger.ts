@@ -15,6 +15,8 @@ export interface MemberRow {
   student_id: string
   name: string
   class_name: string
+  school: string
+  board?: string | null
   status: string
   joined_on?: string | null
   left_on?: string | null
@@ -453,7 +455,12 @@ export async function loadTutorLedger(db: Db, tutorId: string): Promise<LedgerSt
 
   const [membersRes, enrollmentsRes, paymentsRes] = await Promise.all([
     db.prepare(
-      `SELECT m.* FROM student_members m JOIN students s ON m.student_id = s.id WHERE s.tutor_id = ? ORDER BY m.created_at ASC`,
+      `SELECT m.*, a.member_id AS academic_member_id, a.school AS school, a.board AS board
+       FROM student_members m
+       JOIN students s ON m.student_id = s.id
+       LEFT JOIN student_member_academics a ON a.member_id = m.id
+       WHERE s.tutor_id = ?
+       ORDER BY m.created_at ASC`,
     ).bind(tutorId).all(),
     db.prepare(
       `SELECT e.* FROM student_enrollments e JOIN students s ON e.student_id = s.id WHERE s.tutor_id = ? ORDER BY e.start_date ASC`,
@@ -470,10 +477,20 @@ export async function loadTutorLedger(db: Db, tutorId: string): Promise<LedgerSt
   return students.map((student) => {
     const enrollments = enrollmentsByStudent.get(student.id) || []
     const ledger = buildLedger(enrollments, paymentsByStudent.get(student.id) || [])
+    const members = (membersByStudent.get(student.id) || []).map((row) => {
+      const { academic_member_id: academicMemberId, ...member } = row as MemberRow & {
+        academic_member_id?: string | null
+      }
+      return {
+        ...member,
+        school: academicMemberId ? member.school : student.school,
+        board: academicMemberId ? member.board ?? null : student.board ?? null,
+      }
+    })
     const accountStatus = (student.status || 'active') as LedgerStudent['accountStatus']
     return {
       ...student,
-      members: membersByStudent.get(student.id) || [],
+      members,
       enrollments,
       ledger,
       accountStatus,
@@ -497,17 +514,31 @@ export async function loadStudentLedger(
   if (!student) return null
 
   const [membersRes, enrollmentsRes, paymentsRes] = await Promise.all([
-    db.prepare('SELECT * FROM student_members WHERE student_id = ? ORDER BY created_at ASC').bind(studentId).all(),
+    db.prepare(
+      `SELECT m.*, a.member_id AS academic_member_id, a.school AS school, a.board AS board
+       FROM student_members m
+       LEFT JOIN student_member_academics a ON a.member_id = m.id
+       WHERE m.student_id = ?
+       ORDER BY m.created_at ASC`,
+    ).bind(studentId).all(),
     db.prepare('SELECT * FROM student_enrollments WHERE student_id = ? ORDER BY start_date ASC').bind(studentId).all(),
     db.prepare('SELECT * FROM payments WHERE student_id = ? ORDER BY payment_date ASC').bind(studentId).all(),
   ])
 
   const enrollments = (enrollmentsRes.results || []) as EnrollmentRow[]
   const ledger = buildLedger(enrollments, (paymentsRes.results || []) as PaymentRow[])
+  const members = ((membersRes.results || []) as Array<MemberRow & { academic_member_id?: string | null }>).map((row) => {
+    const { academic_member_id: academicMemberId, ...member } = row
+    return {
+      ...member,
+      school: academicMemberId ? member.school : student.school,
+      board: academicMemberId ? member.board ?? null : student.board ?? null,
+    }
+  })
 
   return {
     ...student,
-    members: (membersRes.results || []) as MemberRow[],
+    members,
     enrollments,
     ledger,
     accountStatus: (student.status || 'active') as LedgerStudent['accountStatus'],

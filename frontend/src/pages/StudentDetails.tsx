@@ -418,13 +418,12 @@ export default function StudentDetails() {
               <div className="pb-1">
                 <h2 className="font-display text-2xl font-extrabold text-ink-900">{student.name}</h2>
                 <p className="mt-0.5 text-sm text-ink-500">
-                  {student.class_name} · {student.school}
+                  {student.class_name}
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   <span className={`badge ${active ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : student.accountStatus === 'on_leave' ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-ink-200 bg-ink-100 text-ink-600'}`}>
                     {accountLabel}
                   </span>
-                  {student.board && <span className="badge border-ink-200 bg-ink-50 text-ink-600">{student.board}</span>}
                   {activeMembers.length > 1 && (
                     <span className="badge border-brand-200 bg-brand-50 text-brand-700">
                       <Users className="h-3 w-3" /> {activeMembers.length} children
@@ -500,7 +499,7 @@ export default function StudentDetails() {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-ink-900">{member.name}</p>
                     <p className="text-xs text-ink-500">
-                      {member.class_name}
+                      {[member.class_name, member.school, member.board].filter(Boolean).join(' · ')}
                       {member.left_on ? ` · left ${formatDate(member.left_on)}` : ''}
                     </p>
                   </div>
