@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '@clerk/clerk-react';
-import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Archive, GraduationCap, AlertTriangle, ChevronRight } from 'lucide-react';
+import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Trash2, GraduationCap, AlertTriangle, ChevronRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { API_URL } from '../lib/api';
 import { inr, formatDate } from '../lib/format';
@@ -39,7 +39,7 @@ export default function StudentsList() {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<Tab>('all');
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
-  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isBulkOpen, setIsBulkOpen] = useState(false);
@@ -120,15 +120,15 @@ export default function StudentsList() {
     setIsModalOpen(true);
   };
 
-  const handleArchiveStudent = async (student: Student) => {
+  const handleDeleteStudent = async (student: Student) => {
     if (
       !window.confirm(
-        `Archive ${student.name}?\n\nBilling stops and the account is hidden from active lists. All payments and reminders are kept.`,
+        `Permanently delete ${student.name} and all associated data?\n\nThis removes children, billing cycles, payments, reminders, and attendance. This cannot be undone.`,
       )
     ) {
       return;
     }
-    setArchivingId(student.id);
+    setDeletingId(student.id);
     try {
       const token = await getToken();
       const res = await fetch(`${API_URL}/api/students/${student.id}`, {
@@ -139,13 +139,13 @@ export default function StudentsList() {
         fetchStudents();
       } else {
         const data = await res.json().catch(() => ({}));
-        window.alert(data.error || 'Failed to archive this student.');
+        window.alert(data.error || 'Failed to delete this student.');
       }
     } catch (err) {
       console.error(err);
       window.alert('Something went wrong. Please try again.');
     } finally {
-      setArchivingId(null);
+      setDeletingId(null);
     }
   };
 
@@ -365,13 +365,13 @@ export default function StudentsList() {
                               <Pencil className="h-4 w-4" />
                             </button>
                             <button
-                              onClick={() => handleArchiveStudent(student)}
-                              disabled={archivingId === student.id}
+                              onClick={() => handleDeleteStudent(student)}
+                              disabled={deletingId === student.id}
                               className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                              aria-label={`Archive ${student.name}`}
-                              title="Archive (history is kept)"
+                              aria-label={`Permanently delete ${student.name}`}
+                              title="Permanently delete student and related data"
                             >
-                              <Archive className="h-4 w-4" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
                         </td>
@@ -419,12 +419,12 @@ export default function StudentsList() {
                           <Pencil className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => handleArchiveStudent(student)}
-                          disabled={archivingId === student.id}
+                          onClick={() => handleDeleteStudent(student)}
+                          disabled={deletingId === student.id}
                           className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                          aria-label={`Archive ${student.name}`}
+                          aria-label={`Permanently delete ${student.name}`}
                         >
-                          <Archive className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>

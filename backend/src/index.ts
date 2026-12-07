@@ -90,6 +90,13 @@ const tutorOf = (c: any): string => {
   return auth!.orgId || auth!.userId!
 }
 
+async function tableExists(db: any, tableName: string): Promise<boolean> {
+  const row = await db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+  ).bind(tableName).first()
+  return Boolean(row)
+}
+
 /* ------------------------------------------------------------------ */
 /* Legacy billing (rollback switch only)                              */
 /* ------------------------------------------------------------------ */
@@ -568,28 +575,23 @@ api.delete('/students/:id', async (c) => {
   const tutorId = tutorOf(c)
   const id = c.req.param('id')
 
-  const student = await loadStudentLedger(c.env.DB, tutorId, id)
+  const student = await c.env.DB.prepare(
+    'SELECT id FROM students WHERE id = ? AND tutor_id = ?',
+  ).bind(id, tutorId).first()
   if (!student) return c.json({ error: 'Student not found' }, 404)
 
-  const today = formatDate(todayDate())
-  const active = student.enrollments.find((enrollment) => !enrollment.end_date)
-  if (active) {
-    await c.env.DB.prepare(
-      `UPDATE student_enrollments
-       SET end_date = ?, end_reason = 'closed', updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
-    ).bind(today, active.id).run()
+  const statements = []
+  if (await tableExists(c.env.DB, 'payments_dedup_archive')) {
+    statements.push(
+      c.env.DB.prepare('DELETE FROM payments_dedup_archive WHERE student_id = ?').bind(id),
+    )
   }
+  statements.push(
+    c.env.DB.prepare('DELETE FROM students WHERE id = ? AND tutor_id = ?').bind(id, tutorId),
+  )
+  await c.env.DB.batch(statements)
 
-  await c.env.DB.prepare(
-    `UPDATE students SET archived_at = CURRENT_TIMESTAMP, status = 'left' WHERE id = ? AND tutor_id = ?`,
-  ).bind(id, tutorId).run()
-  await c.env.DB.prepare(
-    `UPDATE student_members SET status = 'left', left_on = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE student_id = ? AND status IN ('active', 'on_leave')`,
-  ).bind(today, id).run()
-
-  return c.json({ message: 'Student archived. Payment and reminder history is preserved.' })
+  return c.json({ message: 'Student and associated records permanently deleted.' })
 })
 
 api.get('/students/:id/fees', async (c) => {
@@ -737,22 +739,24 @@ api.put('/payments/:id', async (c) => {
 api.delete('/payments/:id', async (c) => {
   const tutorId = tutorOf(c)
   const paymentId = c.req.param('id')
-  const body = await c.req.json().catch(() => ({}))
 
   const payment = await c.env.DB.prepare(
     'SELECT p.id, p.student_id FROM payments p JOIN students s ON p.student_id = s.id WHERE p.id = ? AND s.tutor_id = ?',
   ).bind(paymentId, tutorId).first()
   if (!payment) return c.json({ error: 'Payment not found' }, 404)
 
-  // Never physically delete money history. A voided payment stops counting
-  // towards dues, and can be audited later.
-  await c.env.DB.prepare(
-    `UPDATE payments
-     SET voided_at = CURRENT_TIMESTAMP, voided_reason = ?
-     WHERE id = ? AND COALESCE(voided_at, '') = ''`,
-  ).bind(String(body.reason || 'Voided by tutor'), paymentId).run()
+  const statements = []
+  if (await tableExists(c.env.DB, 'payments_dedup_archive')) {
+    statements.push(
+      c.env.DB.prepare('DELETE FROM payments_dedup_archive WHERE id = ?').bind(paymentId),
+    )
+  }
+  statements.push(
+    c.env.DB.prepare('DELETE FROM payments WHERE id = ? AND student_id = ?').bind(paymentId, payment.student_id),
+  )
+  await c.env.DB.batch(statements)
 
-  return c.json({ message: 'Payment voided. The month is due again; history is preserved.' })
+  return c.json({ message: 'Payment permanently deleted.' })
 })
 
 /* ------------------------------------------------------------------ */

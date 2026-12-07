@@ -4,7 +4,7 @@ import { useAuth } from '@clerk/clerk-react';
 import {
   ArrowLeft, MessageCircle, Pencil, Plus, Banknote, CreditCard, CheckCircle2,
   CalendarClock, Wallet, BellRing, Loader2, AlertTriangle, X, Users,
-  CalendarDays, Archive, RotateCcw, LogOut, ChevronRight, GraduationCap,
+  CalendarDays, Trash2, RotateCcw, LogOut, ChevronRight, GraduationCap,
 } from 'lucide-react';
 import { API_URL } from '../lib/api';
 import {
@@ -57,7 +57,7 @@ export default function StudentDetails() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [form, setForm] = useState({
     payment_mode: 'Cash',
     notes: '',
@@ -222,19 +222,19 @@ export default function StudentDetails() {
     }
   };
 
-  const handleVoid = async (payment: Payment) => {
+  const handleDeletePayment = async (payment: Payment) => {
     const cycle = ledger?.cycles.find((item) => item.key === payment.cycle_key);
     const label = cycle
       ? cycleLabel(cycle.periodStart, cycle.periodEnd)
       : `${inr(payment.amount)} payment`;
     if (
       !window.confirm(
-        `Void the ${inr(payment.amount)} payment for ${label}?\n\nThe row is kept for history, but the cycle becomes due again.`,
+        `Permanently delete the ${inr(payment.amount)} payment for ${label}?\n\nThis removes the payment and its history. The cycle becomes due again. This cannot be undone.`,
       )
     ) {
       return;
     }
-    setVoidingId(payment.id);
+    setDeletingPaymentId(payment.id);
     try {
       const token = await getToken();
       const res = await fetch(`${API_URL}/api/payments/${payment.id}`, {
@@ -242,13 +242,13 @@ export default function StudentDetails() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not void this payment.');
-      setNotice(data.message || 'Payment voided.');
+      if (!res.ok) throw new Error(data.error || 'Could not delete this payment.');
+      setNotice(data.message || 'Payment permanently deleted.');
       await fetchData();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
-      setVoidingId(null);
+      setDeletingPaymentId(null);
     }
   };
 
@@ -519,7 +519,7 @@ export default function StudentDetails() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink-100 px-5 py-4">
               <div>
                 <h3 className="text-base font-bold text-ink-900">Payment history</h3>
-                <p className="text-sm text-ink-500">One full monthly fee per billable month. Voided rows stay for audit.</p>
+                <p className="text-sm text-ink-500">One full monthly fee per billable month. Deleted payments are permanently removed.</p>
               </div>
               <div className="flex items-center gap-3 text-sm">
                 <span className="flex items-center gap-1.5 text-emerald-700">
@@ -583,26 +583,22 @@ export default function StudentDetails() {
                             </td>
                             <td className="text-right font-semibold text-ink-900 tabular">{inr(payment.amount)}</td>
                             <td className="pr-5">
-                              {!payment.voided_at ? (
-                                <div className="flex justify-end gap-1">
-                                  {!isUnapplied && (
-                                    <button onClick={() => openEdit(payment)} className="btn-icon" aria-label={`Edit ${period} payment`}>
-                                      <Pencil className="h-4 w-4" />
-                                    </button>
-                                  )}
-                                  <button
-                                    onClick={() => handleVoid(payment)}
-                                    disabled={voidingId === payment.id}
-                                    className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                                    aria-label={`Void ${period} payment`}
-                                    title="Void (keeps history)"
-                                  >
-                                    {voidingId === payment.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
+                              <div className="flex justify-end gap-1">
+                                {!payment.voided_at && !isUnapplied && (
+                                  <button onClick={() => openEdit(payment)} className="btn-icon" aria-label={`Edit ${period} payment`}>
+                                    <Pencil className="h-4 w-4" />
                                   </button>
-                                </div>
-                              ) : (
-                                <p className="text-right text-xs text-ink-400">No longer counted</p>
-                              )}
+                                )}
+                                <button
+                                  onClick={() => handleDeletePayment(payment)}
+                                  disabled={deletingPaymentId === payment.id}
+                                  className="btn-icon hover:bg-rose-50 hover:text-rose-600"
+                                  aria-label={`Permanently delete ${period} payment`}
+                                  title="Permanently delete payment"
+                                >
+                                  {deletingPaymentId === payment.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -637,23 +633,22 @@ export default function StudentDetails() {
                         </div>
                         <div className="mt-3 flex items-center justify-between">
                           <span className="font-display text-lg font-bold text-ink-900 tabular">{inr(payment.amount)}</span>
-                          {!payment.voided_at && (
-                            <span className="flex gap-1">
-                              {!isUnapplied && (
-                                <button onClick={() => openEdit(payment)} className="btn-icon" aria-label="Edit payment">
-                                  <Pencil className="h-4 w-4" />
-                                </button>
-                              )}
-                              <button
-                                onClick={() => handleVoid(payment)}
-                                disabled={voidingId === payment.id}
-                                className="btn-icon hover:bg-rose-50 hover:text-rose-600"
-                                aria-label="Void payment"
-                              >
-                                {voidingId === payment.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
+                          <span className="flex gap-1">
+                            {!payment.voided_at && !isUnapplied && (
+                              <button onClick={() => openEdit(payment)} className="btn-icon" aria-label="Edit payment">
+                                <Pencil className="h-4 w-4" />
                               </button>
-                            </span>
-                          )}
+                            )}
+                            <button
+                              onClick={() => handleDeletePayment(payment)}
+                              disabled={deletingPaymentId === payment.id}
+                              className="btn-icon hover:bg-rose-50 hover:text-rose-600"
+                              aria-label="Permanently delete payment"
+                              title="Permanently delete payment"
+                            >
+                              {deletingPaymentId === payment.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                            </button>
+                          </span>
                         </div>
                       </li>
                     );
