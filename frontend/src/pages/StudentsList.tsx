@@ -4,6 +4,7 @@ import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Archive, Graduatio
 import { Link } from 'react-router-dom';
 import { API_URL } from '../lib/api';
 import { inr, formatDate } from '../lib/format';
+import { schoolOptionsWithSaved } from '../lib/studentOptions';
 import type { AccountStatus, Student } from '../types';
 import StudentModal from '../components/StudentModal';
 import BulkImportModal from '../components/BulkImportModal';
@@ -43,6 +44,10 @@ export default function StudentsList() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isBulkOpen, setIsBulkOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const schoolOptions = useMemo(
+    () => schoolOptionsWithSaved(students.flatMap((student) => (student.members || []).map((member) => member.school))),
+    [students],
+  );
 
   const fetchStudents = useCallback(async () => {
     setLoading(true);
@@ -436,6 +441,7 @@ export default function StudentsList() {
         onClose={() => setIsModalOpen(false)}
         onSuccess={fetchStudents}
         student={selectedStudent}
+        schoolOptions={schoolOptions}
       />
 
       <BulkImportModal

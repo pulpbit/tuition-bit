@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { X, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
 import { indianMobileDigits } from '../lib/format';
+import { BOARDS, STANDARDS, schoolOptionsWithSaved } from '../lib/studentOptions';
 import type { Student } from '../types';
 
 interface StudentModalProps {
@@ -10,6 +11,7 @@ interface StudentModalProps {
   onClose: () => void;
   onSuccess: () => void;
   student?: Student | null;
+  schoolOptions: string[];
 }
 
 interface ChildForm {
@@ -18,8 +20,11 @@ interface ChildForm {
   class_name: string;
   school: string;
   board: string;
+  addingSchool?: boolean;
   status?: string;
 }
+
+const ADD_SCHOOL = '__add_school__';
 
 const today = () => new Date().toISOString().split('T')[0];
 
@@ -36,7 +41,7 @@ const splitPipes = (value: string | null | undefined) =>
     .map((part) => part.trim())
     .filter(Boolean);
 
-export default function StudentModal({ isOpen, onClose, onSuccess, student }: StudentModalProps) {
+export default function StudentModal({ isOpen, onClose, onSuccess, student, schoolOptions }: StudentModalProps) {
   const { getToken } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +49,10 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
   const [children, setChildren] = useState<ChildForm[]>([
     { name: '', class_name: '', school: '', board: '' },
   ]);
+  const availableSchools = useMemo(
+    () => schoolOptionsWithSaved([...schoolOptions, ...children.map((child) => child.school)]),
+    [schoolOptions, children],
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -70,6 +79,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
           class_name: member.class_name,
           school: member.school ?? student.school ?? '',
           board: member.board ?? '',
+          addingSchool: !schoolOptions.some((school) => school.toLowerCase() === member.school?.toLowerCase()),
           status: member.status,
         })),
       );
@@ -85,7 +95,7 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
         })),
       );
     }
-  }, [student, isOpen]);
+  }, [student, isOpen, schoolOptions]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -249,32 +259,70 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student }: St
                         placeholder="Child name"
                         required
                       />
-                      <input
+                      <select
                         id={`child-class-${index}`}
                         value={child.class_name}
                         onChange={(e) => updateChild(index, { class_name: e.target.value })}
                         className="input"
                         aria-label="Class"
-                        placeholder="Class"
                         required
-                      />
-                      <input
+                      >
+                        <option value="">Select standard</option>
+                        {child.class_name && !STANDARDS.includes(child.class_name) && (
+                          <option value={child.class_name}>{child.class_name} (current)</option>
+                        )}
+                        {STANDARDS.map((standard) => (
+                          <option key={standard} value={standard}>{standard}</option>
+                        ))}
+                      </select>
+                      <select
                         id={`child-school-${index}`}
-                        value={child.school}
-                        onChange={(e) => updateChild(index, { school: e.target.value })}
+                        value={child.addingSchool ? ADD_SCHOOL : child.school}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          updateChild(index, value === ADD_SCHOOL
+                            ? { school: '', addingSchool: true }
+                            : { school: value, addingSchool: false });
+                        }}
                         className="input"
                         aria-label="School"
-                        placeholder="School"
                         required
-                      />
-                      <input
+                      >
+                        <option value="">Select school</option>
+                        {child.school && !availableSchools.includes(child.school) && !child.addingSchool && (
+                          <option value={child.school}>{child.school}</option>
+                        )}
+                        {availableSchools.map((school) => (
+                          <option key={school} value={school}>{school}</option>
+                        ))}
+                        <option value={ADD_SCHOOL}>+ Add a school</option>
+                      </select>
+                      {child.addingSchool && (
+                        <input
+                          id={`child-school-${index}-new`}
+                          value={child.school}
+                          onChange={(e) => updateChild(index, { school: e.target.value })}
+                          className="input col-span-2"
+                          aria-label="New school name"
+                          placeholder="Enter new school name"
+                          required
+                        />
+                      )}
+                      <select
                         id={`child-board-${index}`}
                         value={child.board}
                         onChange={(e) => updateChild(index, { board: e.target.value })}
                         className="input col-span-2"
                         aria-label="Board (optional)"
-                        placeholder="Board (optional, e.g. CBSE)"
-                      />
+                      >
+                        <option value="">Board (optional)</option>
+                        {child.board && !BOARDS.includes(child.board) && (
+                          <option value={child.board}>{child.board} (current)</option>
+                        )}
+                        {BOARDS.map((board) => (
+                          <option key={board} value={board}>{board}</option>
+                        ))}
+                      </select>
                     </div>
                     <button
                       type="button"
