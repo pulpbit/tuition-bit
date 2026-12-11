@@ -111,8 +111,8 @@ export async function createReminder(
   await db.prepare(
     `INSERT INTO fee_reminders
        (id, org_id, student_id, period_start, period_end, due_date, reminder_number,
-        status, message, student_name, whatsapp, monthly_fee, billing_month, billing_cycle, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+        status, message, student_name, whatsapp, monthly_fee, billing_month, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id,
     student.tutor_id,
@@ -126,7 +126,6 @@ export async function createReminder(
     whatsapp,
     target.fee,
     target.key.slice(0, 7),
-    target.key,
     source,
   ).run()
 
@@ -158,7 +157,7 @@ export async function clearRemindersForCycle(
   await db.prepare(
     `UPDATE fee_reminders
      SET status = 'cleared', cleared_at = CURRENT_TIMESTAMP
-     WHERE org_id = ? AND student_id = ? AND billing_cycle = ? AND status = 'pending'`,
+     WHERE org_id = ? AND student_id = ? AND period_start = ? AND status = 'pending'`,
   ).bind(orgId, studentId, cycleKey).run()
 }
 
@@ -214,7 +213,7 @@ export async function checkAndCreateReminders(env: any): Promise<void> {
 
       const autoCount = await env.DB.prepare(
         `SELECT COUNT(*) AS c FROM fee_reminders
-         WHERE student_id = ? AND billing_cycle = ? AND source = 'auto'`,
+         WHERE student_id = ? AND period_start = ? AND source = 'auto'`,
       ).bind(student.id, target.key).first('c')
       if (Number(autoCount || 0) >= 2) continue
 

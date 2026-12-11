@@ -414,7 +414,7 @@ export default function StudentDetails() {
               </span>
               <div className="pb-1">
                 <h2 className="font-display text-2xl font-extrabold text-ink-900">{student.name}</h2>
-                <p className="mt-0.5 text-sm text-ink-500">
+                <p className="mt-1.5 text-sm leading-5 text-ink-500">
                   {student.class_name}
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
