@@ -171,19 +171,32 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
         })),
       };
 
-      const res = await fetch(url, {
+      const request = (confirmDateChange: boolean) => fetch(url, {
         method: student ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...payload,
+          ...(confirmDateChange ? { confirm_joining_date_change: true } : {}),
+        }),
       });
 
-      if (res.ok) {
-        onSuccess();
-        onClose();
-      } else {
-        const data = await res.json().catch(() => ({}));
-        setError(data.error || 'Could not save this student.');
+      let res = await request(false);
+      let data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.requires_confirmation) {
+        if (!window.confirm(data.error || 'Changing the joining date may affect recorded payments. Continue?')) {
+          return;
+        }
+        res = await request(true);
+        data = await res.json().catch(() => ({}));
       }
+
+      if (!res.ok) {
+        setError(data.error || 'Could not save this student.');
+        return;
+      }
+
+      onSuccess();
+      onClose();
     } catch (err) {
       console.error(err);
       setError('Something went wrong. Please try again.');
@@ -191,8 +204,6 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
       setLoading(false);
     }
   };
-
-  const joiningLocked = Boolean(student?.enrollments && student.enrollments.length > 0);
 
   return (
     <div
@@ -382,12 +393,11 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
                   name="joining_date"
                   value={formData.joining_date}
                   onChange={handleChange}
-                  disabled={joiningLocked}
-                  className="input disabled:bg-ink-50 disabled:text-ink-500"
+                  className="input"
                 />
                 <p className="mt-1.5 text-xs text-ink-400">
-                  {joiningLocked
-                    ? 'Billing history exists. Use Leave, Left or Resume to change the schedule.'
+                  {student
+                    ? 'Changing this date updates the original billing cycle. If paid cycles are affected, you will be asked to confirm.'
                     : 'Fees fall due on this date each month.'}
                 </p>
               </div>

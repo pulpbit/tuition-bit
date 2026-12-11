@@ -77,22 +77,17 @@ export default function StudentDetails() {
     if (!id) return;
     try {
       const token = await getToken();
-      const [studentRes, feesRes, remindersRes] = await Promise.all([
-        fetch(`${API_URL}/api/students/${id}`, { headers: { Authorization: `Bearer ${token}` } }),
+      const [feesRes, remindersRes] = await Promise.all([
         fetch(`${API_URL}/api/students/${id}/fees`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/api/students/${id}/reminders`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
-
-      if (studentRes.ok) {
-        setStudent(await studentRes.json());
-      } else {
-        setLoadError('Student not found.');
-      }
 
       if (feesRes.ok) {
         const data = await feesRes.json();
         setPayments(Array.isArray(data) ? data : data.payments ?? []);
         if (data.student) setStudent(data.student);
+      } else {
+        setLoadError(feesRes.status === 404 ? 'Student not found.' : 'Could not load this student’s billing details.');
       }
 
       if (remindersRes.ok) {
@@ -198,6 +193,7 @@ export default function StudentDetails() {
     }
     setSubmitting(true);
     setFormError(null);
+    setActionError(null);
     try {
       const token = await getToken();
       const res = await fetch(
@@ -214,6 +210,7 @@ export default function StudentDetails() {
 
       setModalOpen(false);
       setNotice(data.message || 'Payment saved.');
+      setActionError(data.warning || null);
       await fetchData();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
@@ -836,8 +833,8 @@ export default function StudentDetails() {
           className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={(e) => e.target === e.currentTarget && setModalOpen(false)}
         >
-          <div className="animate-rise w-full max-w-md overflow-hidden rounded-t-2xl bg-white shadow-pop sm:rounded-2xl">
-            <div className="flex items-center justify-between border-b border-ink-100 px-6 py-5">
+          <div className="animate-rise flex max-h-[calc(100dvh-1rem)] w-full max-w-md flex-col overflow-hidden rounded-t-2xl bg-white shadow-pop sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-ink-100 px-6 py-5">
               <div>
                 <h2 className="font-display text-lg font-bold text-ink-900">
                   {editingId ? 'Edit payment' : 'Record payment'}
@@ -849,7 +846,7 @@ export default function StudentDetails() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5 px-6 py-5">
+            <form onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5">
               {formError && (
                 <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
                   {formError}

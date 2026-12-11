@@ -398,6 +398,39 @@ api.put('/students/:id', async (c) => {
   if (!student) return c.json({ error: 'Student not found' }, 404)
 
   const joiningDate = String(body.joining_date || student.joining_date).slice(0, 10)
+  const parsedJoiningDate = parseDate(joiningDate)
+  if (!parsedJoiningDate || joiningDate > todayISO()) {
+    return c.json({ error: 'A valid joining date no later than today is required.' }, 400)
+  }
+  const joiningDateChanged = joiningDate !== String(student.joining_date).slice(0, 10)
+  const joiningEnrollment = student.enrollments.find(
+    (enrollment) => enrollment.start_date === student.joining_date,
+  ) || student.enrollments[0]
+  if (joiningDateChanged && joiningEnrollment) {
+    const enrollmentIndex = student.enrollments.findIndex((enrollment) => enrollment.id === joiningEnrollment.id)
+    const previousEnrollment = student.enrollments[enrollmentIndex - 1]
+    const nextEnrollment = student.enrollments[enrollmentIndex + 1]
+    if (
+      (joiningEnrollment.end_date && joiningDate > joiningEnrollment.end_date)
+      || (previousEnrollment && (!previousEnrollment.end_date || joiningDate <= previousEnrollment.end_date))
+      || (nextEnrollment && joiningDate >= nextEnrollment.start_date)
+    ) {
+      return c.json({
+        error: 'This date would overlap another billing period. Use the Billing start action to create a new billing block.',
+      }, 400)
+    }
+
+    const paidCycleCount = student.ledger.cycles.filter(
+      (cycle) => cycle.enrollmentId === joiningEnrollment.id && cycle.paid,
+    ).length
+    if (paidCycleCount > 0 && body.confirm_joining_date_change !== true) {
+      return c.json({
+        error: `Changing this date affects ${paidCycleCount} paid billing cycle(s). Existing payment records will stay unchanged and may no longer match their corrected cycles. Continue?`,
+        requires_confirmation: true,
+      }, 409)
+    }
+  }
+
   const newFee = Number(body.monthly_fee ?? student.monthly_fee)
   const activeEnrollment = student.enrollments.find((enrollment) => !enrollment.end_date)
   const memberDetails = Array.isArray(body.members)
@@ -435,19 +468,25 @@ api.put('/students/:id', async (c) => {
   ).trim()
   const accountBoard = String(body.board ?? memberDetails?.[0]?.board ?? student.board ?? '').trim() || null
 
-  // The joining date is part of the billing history. Once an enrollment exists
-  // it can never be rewritten by a normal edit; use leave/resume or the setup
-  // review instead.
-  const safeJoiningDate = student.enrollments.length > 0 ? student.joining_date : joiningDate
-
-  await c.env.DB.prepare(
-    `UPDATE students
-     SET name = ?, class_name = ?, school = ?, board = ?, whatsapp = ?, monthly_fee = ?, joining_date = ?
-     WHERE id = ? AND tutor_id = ?`,
-  ).bind(
-    body.name, body.class_name, accountSchool, accountBoard, body.whatsapp || null,
-    newFee, safeJoiningDate, id, tutorId,
-  ).run()
+  const accountUpdates = [
+    c.env.DB.prepare(
+      `UPDATE students
+       SET name = ?, class_name = ?, school = ?, board = ?, whatsapp = ?, monthly_fee = ?, joining_date = ?
+       WHERE id = ? AND tutor_id = ?`,
+    ).bind(
+      body.name, body.class_name, accountSchool, accountBoard, body.whatsapp || null,
+      newFee, joiningDate, id, tutorId,
+    ),
+  ]
+  if (joiningDateChanged && joiningEnrollment) {
+    accountUpdates.push(
+      c.env.DB.prepare(
+        `UPDATE student_enrollments SET start_date = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND student_id = ?`,
+      ).bind(joiningDate, joiningEnrollment.id, id),
+    )
+  }
+  await c.env.DB.batch(accountUpdates)
 
   if (memberDetails) {
     for (const member of memberDetails) {
@@ -666,12 +705,12 @@ api.post('/students/:id/payments', async (c) => {
   }
   await c.env.DB.batch(statements)
 
-  for (const { key } of cycles) {
-    await clearRemindersForCycle(c.env.DB, orgId, studentId, key)
-  }
-
-  const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, studentId))
-  await resetReminderCounterIfClear(c.env.DB, studentId, refreshed.totalDue)
+  const warning = await refreshPaymentReminderState(
+    c.env.DB,
+    orgId,
+    student,
+    cycles.map(({ key }) => key),
+  )
 
   return c.json({
     message: cycles.length === 1
@@ -679,6 +718,7 @@ api.post('/students/:id/payments', async (c) => {
       : `${cycles.length} cycle payments recorded successfully`,
     count: cycles.length,
     total: cycles.reduce((sum: number, entry) => sum + Number(entry.cycle!.fee), 0),
+    warning,
   })
 })
 
@@ -687,6 +727,25 @@ async function activePayments(db: any, studentId: string) {
     `SELECT * FROM payments WHERE student_id = ? AND COALESCE(voided_at, '') = '' ORDER BY payment_date ASC`,
   ).bind(studentId).all()
   return (result.results || []) as any[]
+}
+
+async function refreshPaymentReminderState(
+  db: any,
+  orgId: string,
+  student: LedgerStudent,
+  cycleKeys: string[],
+): Promise<string | null> {
+  try {
+    for (const key of cycleKeys) {
+      await clearRemindersForCycle(db, orgId, student.id, key)
+    }
+    const refreshed = buildLedger(student.enrollments, await activePayments(db, student.id))
+    await resetReminderCounterIfClear(db, student.id, refreshed.totalDue)
+    return null
+  } catch (error) {
+    console.error('Payment was saved, but reminder state could not be refreshed', error)
+    return 'The payment was saved, but reminder status could not be updated. Please refresh and check reminders.'
+  }
 }
 
 api.put('/payments/:id', async (c) => {
@@ -729,11 +788,9 @@ api.put('/payments/:id', async (c) => {
     paymentMode, body.notes || '', paymentId,
   ).run()
 
-  await clearRemindersForCycle(c.env.DB, orgId, payment.student_id, requestedKey)
-  const refreshed = buildLedger(student.enrollments, await activePayments(c.env.DB, payment.student_id))
-  await resetReminderCounterIfClear(c.env.DB, payment.student_id, refreshed.totalDue)
+  const warning = await refreshPaymentReminderState(c.env.DB, orgId, student, [requestedKey])
 
-  return c.json({ message: 'Payment updated successfully' })
+  return c.json({ message: 'Payment updated successfully', warning })
 })
 
 api.delete('/payments/:id', async (c) => {

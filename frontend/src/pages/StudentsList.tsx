@@ -232,25 +232,53 @@ export default function StudentsList() {
             ))}
           </div>
 
-          <div className="relative max-w-sm lg:w-72">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-400" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, class, school..."
-              aria-label="Search students"
-              className="input pl-10"
-            />
-            {query && (
-              <button
-                onClick={() => setQuery('')}
-                className="absolute top-1/2 right-3 -translate-y-1/2 rounded p-0.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700"
-                aria-label="Clear search"
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <label className="flex items-center gap-2 text-sm text-ink-500">
+              <span className="shrink-0">Sort by</span>
+              <select
+                value={sort.key}
+                onChange={(e) => setSort((previous) => ({
+                  key: e.target.value as SortKey,
+                  dir: previous.key === e.target.value ? previous.dir : 'asc',
+                }))}
+                aria-label="Sort students by"
+                className="input !w-auto min-w-36 !py-2"
               >
-                <X className="h-4 w-4" />
-              </button>
-            )}
+                <option value="name">Name</option>
+                <option value="joining_date">Joining date</option>
+                <option value="monthly_fee">Monthly fee</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => setSort((previous) => ({ ...previous, dir: previous.dir === 'asc' ? 'desc' : 'asc' }))}
+              className="btn btn-secondary !px-3"
+              aria-label={`Sort ${sort.dir === 'asc' ? 'ascending' : 'descending'}`}
+              title={`Currently ${sort.dir === 'asc' ? 'ascending' : 'descending'}`}
+            >
+              <ArrowUpDown className={`h-4 w-4 ${sort.dir === 'desc' ? 'rotate-180' : ''}`} />
+              {sort.dir === 'asc' ? 'Ascending' : 'Descending'}
+            </button>
+            <div className="relative max-w-sm sm:w-64 lg:w-72">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-400" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search name, class, school..."
+                aria-label="Search students"
+                className="input pl-10"
+              />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="absolute top-1/2 right-3 -translate-y-1/2 rounded p-0.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700"
+                  aria-label="Clear search"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -329,12 +357,12 @@ export default function StudentsList() {
                         <td>
                           <div className="flex max-w-[15rem] flex-wrap gap-1">
                             {(student.members || []).map((member) => (
-                              <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
+                              <span key={member.id} className={`badge !px-3.5 !py-1.5 ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
                                 {[member.name, member.class_name, member.school, member.board].filter(Boolean).join(' · ')}
                               </span>
                             ))}
                             {(!student.members || student.members.length === 0) && (
-                              <span className="badge border-ink-200 bg-ink-50 text-ink-700">{student.class_name}</span>
+                              <span className="badge !px-3.5 !py-1.5 border-ink-200 bg-ink-50 text-ink-700">{student.class_name}</span>
                             )}
                           </div>
                         </td>
@@ -401,7 +429,7 @@ export default function StudentsList() {
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           <span className={`badge ${STATUS_TONE[status]}`}>{status.replace('_', ' ')}</span>
                           {(student.members || []).slice(0, 3).map((member) => (
-                            <span key={member.id} className={`badge ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
+                          <span key={member.id} className={`badge !px-3.5 !py-1.5 ${MEMBER_TONE[member.status] || MEMBER_TONE.active}`}>
                               {[member.name, member.class_name, member.school, member.board].filter(Boolean).join(' · ')}
                             </span>
                           ))}

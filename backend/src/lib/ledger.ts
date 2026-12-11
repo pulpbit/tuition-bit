@@ -459,14 +459,14 @@ export async function loadTutorLedger(db: Db, tutorId: string): Promise<LedgerSt
        FROM student_members m
        JOIN students s ON m.student_id = s.id
        LEFT JOIN student_member_academics a ON a.member_id = m.id
-       WHERE s.tutor_id = ?
+       WHERE s.tutor_id = ? AND s.archived_at IS NULL
        ORDER BY m.created_at ASC`,
     ).bind(tutorId).all(),
     db.prepare(
-      `SELECT e.* FROM student_enrollments e JOIN students s ON e.student_id = s.id WHERE s.tutor_id = ? ORDER BY e.start_date ASC`,
+      `SELECT e.* FROM student_enrollments e JOIN students s ON e.student_id = s.id WHERE s.tutor_id = ? AND s.archived_at IS NULL ORDER BY e.start_date ASC`,
     ).bind(tutorId).all(),
     db.prepare(
-      `SELECT p.* FROM payments p JOIN students s ON p.student_id = s.id WHERE s.tutor_id = ? ORDER BY p.payment_date ASC`,
+      `SELECT p.* FROM payments p JOIN students s ON p.student_id = s.id WHERE s.tutor_id = ? AND s.archived_at IS NULL ORDER BY p.payment_date ASC`,
     ).bind(tutorId).all(),
   ])
 
