@@ -2,6 +2,16 @@
 
 ## ✅ Completed
 
+### Admin Panel
+- [x] `app_admins` table + `ADMIN_EMAILS` / `ADMIN_USER_IDS` allowlists
+- [x] Owner admin seeded: `abdulsayed56@gmail.com`
+- [x] `tutor_directory` tracks workspaces and last-seen activity
+- [x] `GET /api/admin/access`, `/overview`, `/tutors`, `/tutors/:id`
+- [x] Clerk Backend API enrichment (users + organizations) with DB fallback
+- [x] `/admin` overview, `/admin/tutors` directory and per-tutor detail pages
+- [x] Feedback inbox moved under `/admin/feedback` (old links redirect)
+- [x] Admin nav (sidebar, mobile menu, header shield) hidden from non-admins
+
 ### Fee Reminder Module (MVP)
 - [x] `fee_reminders` table (with metadata columns + indexes)
 - [x] Cron logic: auto-creates Reminder #1 (1 day after due) and Reminder #2 (2 days after R1)
@@ -29,11 +39,6 @@
 - [x] Message template updated with WhatsApp bold formatting
 
 ## 🔜 For Later (Not Started)
-
-### Admin Panel
-- No admin dashboard exists
-- No way to track all teachers using the app
-- Needed: admin users, teacher list, stats overview
 
 ### Plan/Subscription System
 - `tutor_settings` table exists but unused

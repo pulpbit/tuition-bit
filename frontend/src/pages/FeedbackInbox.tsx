@@ -94,8 +94,8 @@ export default function FeedbackInbox() {
           <div>
             <p className="font-display text-lg font-bold text-ink-900">Admin inbox</p>
             <p className="mt-1 max-w-sm text-sm text-ink-500">
-              This inbox is restricted. Set <code className="rounded bg-ink-100 px-1">ADMIN_USER_IDS</code> or{' '}
-              <code className="rounded bg-ink-100 px-1">ADMIN_EMAILS</code> on the API to grant access.
+              This inbox is restricted to platform administrators. Ask an existing admin to add
+              your email to the admin list.
             </p>
           </div>
           <Link to="/dashboard" className="btn btn-secondary">Back to dashboard</Link>

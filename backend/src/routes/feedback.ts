@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { getAuth } from '@hono/clerk-auth'
+import { isAdmin } from '../lib/admin'
 
 type Bindings = {
   DB: any
@@ -10,33 +11,6 @@ type Bindings = {
 }
 
 const feedback = new Hono<{ Bindings: Bindings }>()
-
-function splitEnv(value: unknown): string[] {
-  return String(value || '')
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean)
-}
-
-async function isAdmin(c: any): Promise<boolean> {
-  const auth = getAuth(c)
-  if (!auth?.userId) return false
-
-  const adminIds = splitEnv(c.env.ADMIN_USER_IDS)
-  const adminEmails = splitEnv(c.env.ADMIN_EMAILS)
-
-  if (adminIds.length === 0 && adminEmails.length === 0) {
-    // Bootstrap mode: admin access has not been configured yet, so any signed-in
-    // tutor can read the inbox. Set ADMIN_USER_IDS or ADMIN_EMAILS to lock it down.
-    return true
-  }
-
-  if (adminIds.includes(String(auth.userId).toLowerCase())) return true
-
-  const claims: any = auth.sessionClaims || {}
-  const email = String(claims.email || claims.primary_email || claims.email_address || '').toLowerCase()
-  return Boolean(email && adminEmails.includes(email))
-}
 
 feedback.get('/access', async (c) => {
   return c.json({ isAdmin: await isAdmin(c) })

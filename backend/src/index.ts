@@ -3,6 +3,7 @@ import { cors } from 'hono/cors'
 import { clerkMiddleware, getAuth } from '@hono/clerk-auth'
 import remindersRoute from './routes/reminders'
 import feedbackRoute from './routes/feedback'
+import adminRoute from './routes/admin'
 import { checkAndCreateReminders } from './utils/reminder'
 import {
   clearRemindersForCycle,
@@ -81,6 +82,35 @@ const api = app.basePath('/api')
 api.use('*', async (c, next) => {
   const auth = getAuth(c)
   if (!auth?.userId) return c.json({ error: 'Unauthorized' }, 401)
+
+  // Record the workspace so admins can list every tutor that has used the app,
+  // even if the Clerk Backend API is unavailable. Failures here must never
+  // block the request, so the write is fire-and-forget.
+  const claims: any = auth.sessionClaims || {}
+  const email = String(claims.email || claims.primary_email || claims.email_address || '')
+    .trim()
+    .toLowerCase() || null
+  const name = [claims.first_name, claims.last_name]
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(' ') || null
+  const workspaceId = auth.orgId || auth.userId
+  const upsert = c.env.DB.prepare(
+    `INSERT INTO tutor_directory (tutor_id, clerk_type, name, email, last_seen_at)
+     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(tutor_id) DO UPDATE SET
+       last_seen_at = CURRENT_TIMESTAMP,
+       name = COALESCE(excluded.name, tutor_directory.name),
+       email = COALESCE(excluded.email, tutor_directory.email)`,
+  ).bind(workspaceId, auth.orgId ? 'org' : 'user', name, email).run().catch(() => {
+    // The directory table may not exist on an un-migrated database.
+  })
+  try {
+    c.executionCtx.waitUntil(upsert)
+  } catch (error) {
+    console.error('Could not record tutor directory activity', error)
+  }
+
   await next()
 })
 
@@ -1448,6 +1478,12 @@ api.post('/setup/rollback', async (c) => {
   ).bind(tutorId).run()
   return c.json({ message: 'Rolled back to legacy billing', engine: 'legacy' })
 })
+
+/* ------------------------------------------------------------------ */
+/* Admin panel                                                         */
+/* ------------------------------------------------------------------ */
+
+api.route('/admin', adminRoute)
 
 /* ------------------------------------------------------------------ */
 /* Feedback                                                            */

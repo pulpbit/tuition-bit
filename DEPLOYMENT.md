@@ -63,6 +63,48 @@ wrangler secret put CLERK_SECRET_KEY
 
 ---
 
+## Step 3b: Create the Admin Account
+
+The admin panel (`/admin`) is gated server-side by the `app_admins` table plus optional
+environment allowlists. Migration `0012_admin_panel.sql` creates both `app_admins` and
+`tutor_directory`, and seeds `abdulsayed56@gmail.com` as the owner.
+
+1. Apply migrations (see Appendix A):
+   ```bash
+   cd backend
+   npx wrangler d1 migrations apply tuition-bit-db --remote
+   ```
+2. Sign in to the app with `abdulsayed56@gmail.com`. The **Admin** links appear in the
+   sidebar, the mobile menu and the header shield.
+3. Add another admin at any time (no redeploy needed):
+   ```bash
+   npx wrangler d1 execute tuition-bit-db --remote \
+     --command="INSERT INTO app_admins (email, note) VALUES ('person@example.com', 'Admin') ON CONFLICT(email) DO NOTHING"
+   ```
+   Remove one with `DELETE FROM app_admins WHERE email = '...'`.
+4. Optional quick override without touching the DB:
+   ```bash
+   wrangler secret put ADMIN_EMAILS   # comma-separated emails
+   wrangler secret put ADMIN_USER_IDS # comma-separated Clerk user ids
+   ```
+   Env allowlists are additive; the DB table always applies.
+
+The teacher list is enriched with the Clerk Backend API using the existing
+`CLERK_SECRET_KEY` (never exposed to the frontend). If Clerk is unreachable, the panel falls
+back to the rows recorded in `tutor_directory`. Admin checks also fall back to the Clerk API
+when the session token has no `email` claim; enabling the `email` claim in the Clerk
+dashboard is optional and only saves that lookup.
+
+For local development, create `backend/.dev.vars` (git-ignored):
+
+```
+CLERK_PUBLISHABLE_KEY=...
+CLERK_SECRET_KEY=...
+ADMIN_EMAILS=abdulsayed56@gmail.com
+```
+
+---
+
 ## Step 4: Deploy Backend (Cloudflare Workers)
 
 ```bash

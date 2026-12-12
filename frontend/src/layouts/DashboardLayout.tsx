@@ -3,12 +3,21 @@ import { UserButton, useUser, useAuth } from '@clerk/clerk-react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Wallet, CalendarCheck, BellRing,
-  Menu, X, GraduationCap, MessageSquare,
+  Menu, X, GraduationCap, MessageSquare, Shield, UsersRound,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../lib/api';
+import { useAdminAccess } from '../lib/admin';
 import FeedbackButton from '../components/FeedbackButton';
 
-const navItems = [
+interface NavItem {
+  name: string;
+  path: string;
+  icon: LucideIcon;
+  description: string;
+}
+
+const navItems: NavItem[] = [
   { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, description: 'Overview' },
   { name: 'Students', path: '/students', icon: Users, description: 'Enrollments' },
   { name: 'Fees', path: '/fees', icon: Wallet, description: 'Payments' },
@@ -16,12 +25,11 @@ const navItems = [
   { name: 'Reminders', path: '/reminders', icon: BellRing, description: 'WhatsApp' },
 ];
 
-const feedbackNav = {
-  name: 'Feedback',
-  path: '/feedback/inbox',
-  icon: MessageSquare,
-  description: 'Admin inbox',
-};
+const adminNavItems: NavItem[] = [
+  { name: 'Admin', path: '/admin', icon: Shield, description: 'Platform overview' },
+  { name: 'Teachers', path: '/admin/tutors', icon: UsersRound, description: 'All tutors' },
+  { name: 'Feedback', path: '/admin/feedback', icon: MessageSquare, description: 'Admin inbox' },
+];
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -41,10 +49,10 @@ function Brand({ compact = false }: { compact?: boolean }) {
 export default function DashboardLayout() {
   const { user } = useUser();
   const { getToken } = useAuth();
+  const { isAdmin } = useAdminAccess();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingReminders, setPendingReminders] = useState(0);
-  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,21 +60,12 @@ export default function DashboardLayout() {
     (async () => {
       try {
         const token = await getToken();
-        const [remindersRes, accessRes] = await Promise.all([
-          fetch(`${API_URL}/api/reminders`, {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-          fetch(`${API_URL}/api/feedback/access`, {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-        ]);
+        const remindersRes = await fetch(`${API_URL}/api/reminders`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (remindersRes.ok) {
           const data = await remindersRes.json();
           if (!cancelled) setPendingReminders(data.length);
-        }
-        if (accessRes.ok) {
-          const access = await accessRes.json();
-          if (!cancelled) setIsAdmin(Boolean(access.isAdmin));
         }
       } catch (err) {
         console.error(err);
@@ -78,8 +77,10 @@ export default function DashboardLayout() {
     };
   }, [getToken, location.pathname]);
 
-  const items = isAdmin ? [...navItems, feedbackNav] : navItems;
-  const active = items.find((item) => location.pathname.startsWith(item.path));
+  const allItems = isAdmin ? [...navItems, ...adminNavItems] : navItems;
+  const active = [...allItems]
+    .sort((a, b) => b.path.length - a.path.length)
+    .find((item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`));
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
@@ -87,6 +88,28 @@ export default function DashboardLayout() {
         ? 'bg-white/10 text-white shadow-sm ring-1 ring-white/10'
         : 'text-ink-300 hover:bg-white/5 hover:text-white'
     }`;
+
+  const renderLink = (item: NavItem) => {
+    const Icon = item.icon;
+    return (
+      <NavLink key={item.path} to={item.path} end={item.path === '/admin'} className={navLinkClass}>
+        {({ isActive }) => (
+          <>
+            {isActive && (
+              <span className="absolute top-1/2 -left-4 h-6 w-1 -translate-y-1/2 rounded-r-full bg-brand-400" />
+            )}
+            <Icon className={`h-[18px] w-[18px] shrink-0 ${isActive ? 'text-brand-400' : ''}`} />
+            <span className="flex-1">{item.name}</span>
+            {item.name === 'Reminders' && pendingReminders > 0 && (
+              <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                {pendingReminders}
+              </span>
+            )}
+          </>
+        )}
+      </NavLink>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-ink-100 lg:flex">
@@ -100,27 +123,16 @@ export default function DashboardLayout() {
           <p className="px-3 pb-3 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">
             Menu
           </p>
-          {items.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink key={item.path} to={item.path} className={navLinkClass}>
-                {({ isActive }) => (
-                  <>
-                    {isActive && (
-                      <span className="absolute top-1/2 -left-4 h-6 w-1 -translate-y-1/2 rounded-r-full bg-brand-400" />
-                    )}
-                    <Icon className={`h-[18px] w-[18px] shrink-0 ${isActive ? 'text-brand-400' : ''}`} />
-                    <span className="flex-1">{item.name}</span>
-                    {item.name === 'Reminders' && pendingReminders > 0 && (
-                      <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                        {pendingReminders}
-                      </span>
-                    )}
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
+          {navItems.map(renderLink)}
+
+          {isAdmin && (
+            <>
+              <p className="px-3 pt-5 pb-3 text-[11px] font-semibold tracking-wider text-brand-400 uppercase">
+                Admin
+              </p>
+              {adminNavItems.map(renderLink)}
+            </>
+          )}
         </nav>
 
         <div className="border-t border-white/10 p-4">
@@ -156,20 +168,15 @@ export default function DashboardLayout() {
           </button>
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-6">
-          {items.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink key={item.path} to={item.path} className={navLinkClass}>
-                <Icon className="h-[18px] w-[18px] shrink-0" />
-                <span className="flex-1">{item.name}</span>
-                {item.name === 'Reminders' && pendingReminders > 0 && (
-                  <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                    {pendingReminders}
-                  </span>
-                )}
-              </NavLink>
-            );
-          })}
+          {navItems.map(renderLink)}
+          {isAdmin && (
+            <>
+              <p className="px-3 pt-5 pb-3 text-[11px] font-semibold tracking-wider text-brand-400 uppercase">
+                Admin
+              </p>
+              {adminNavItems.map(renderLink)}
+            </>
+          )}
         </nav>
       </aside>
 
@@ -190,6 +197,17 @@ export default function DashboardLayout() {
             </h1>
             <p className="hidden text-xs text-ink-500 sm:block">{active?.description}</p>
           </div>
+
+          {isAdmin && (
+            <NavLink
+              to="/admin"
+              end
+              className="btn-icon"
+              aria-label="Admin panel"
+            >
+              <Shield className="h-5 w-5" />
+            </NavLink>
+          )}
 
           <NavLink
             to="/reminders"
@@ -215,8 +233,8 @@ export default function DashboardLayout() {
 
         {/* ---------- Mobile bottom tabs ---------- */}
         <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-ink-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
-          <div className={isAdmin ? 'grid grid-cols-6' : 'grid grid-cols-5'}>
-            {items.map((item) => {
+          <div className="grid grid-cols-5">
+            {navItems.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink

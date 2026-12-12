@@ -209,3 +209,115 @@ export interface FeedbackItem {
   created_at: string;
   updated_at?: string;
 }
+
+/* ------------------------------------------------------------------ */
+/* Admin                                                               */
+/* ------------------------------------------------------------------ */
+
+export interface AdminTutorCounts {
+  students: number;
+  activeStudents: number;
+  onLeaveStudents: number;
+  leftStudents: number;
+  collected: number;
+  collectedThisMonth: number;
+  outstanding?: number;
+}
+
+export interface AdminTutor {
+  id: string;
+  type: 'user' | 'org' | 'unknown';
+  name: string;
+  email: string | null;
+  imageUrl: string | null;
+  createdAt: string | null;
+  lastSignInAt: string | null;
+  lastSeenAt: string | null;
+  membersCount: number;
+  lastPaymentAt: string | null;
+  lastActivityAt: string | null;
+  plan: string | null;
+  billingEngine: string | null;
+  hasData: boolean;
+  counts: AdminTutorCounts;
+}
+
+export interface AdminTutorList {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  tutors: AdminTutor[];
+}
+
+export interface AdminOverview {
+  tutors: {
+    total: number;
+    withData: number;
+    newThisMonth: number;
+    organizations: number;
+  };
+  students: {
+    total: number;
+    active: number;
+    onLeave: number;
+    left: number;
+  };
+  payments: {
+    collectedAllTime: number;
+    collectedThisMonth: number;
+  };
+  feedback: {
+    total: number;
+    new: number;
+  };
+  month: string;
+  generatedAt: string;
+}
+
+export interface AdminTutorStudent {
+  id: string;
+  name: string;
+  class_name: string;
+  school: string;
+  monthly_fee: number;
+  joining_date: string;
+  status: AccountStatus;
+  due: number;
+  ledgerStatus: FeeStatus;
+  reviewStatus: 'confirmed' | 'needs_review';
+}
+
+export interface AdminTutorMember {
+  id: string;
+  name: string;
+  email: string | null;
+  role: string;
+  imageUrl: string | null;
+}
+
+export interface AdminTutorPayment {
+  id: string;
+  amount: number;
+  payment_date: string;
+  payment_mode: string | null;
+  student_name: string;
+}
+
+export interface AdminTutorFeedback {
+  id: string;
+  category: string;
+  message: string;
+  status: 'new' | 'reviewing' | 'resolved';
+  user_email: string | null;
+  user_name: string | null;
+  created_at: string;
+}
+
+export interface AdminTutorDetail {
+  tutor: AdminTutor;
+  members: AdminTutorMember[];
+  students: AdminTutorStudent[];
+  payments: AdminTutorPayment[];
+  feedback: AdminTutorFeedback[];
+}

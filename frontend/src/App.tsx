@@ -11,6 +11,11 @@ import Reminders from './pages/Reminders';
 import PromotionWizard from './pages/PromotionWizard';
 import SetupReview from './pages/SetupReview';
 import FeedbackInbox from './pages/FeedbackInbox';
+import AdminOverview from './pages/admin/AdminOverview';
+import AdminTutors from './pages/admin/AdminTutors';
+import AdminTutorDetail from './pages/admin/AdminTutorDetail';
+import RequireAdmin from './components/RequireAdmin';
+import { AdminAccessProvider } from './lib/admin';
 
 const highlights = [
   { icon: Wallet, title: 'Fees & payments', text: 'Record cash or online payments and always know what is still due.' },
@@ -113,7 +118,9 @@ function App() {
         <Route
           element={
             <SignedIn>
-              <DashboardLayout />
+              <AdminAccessProvider>
+                <DashboardLayout />
+              </AdminAccessProvider>
             </SignedIn>
           }
         >
@@ -125,7 +132,11 @@ function App() {
           <Route path="/reminders" element={<Reminders />} />
           <Route path="/promotions" element={<PromotionWizard />} />
           <Route path="/setup/review" element={<SetupReview />} />
-          <Route path="/feedback/inbox" element={<FeedbackInbox />} />
+          <Route path="/admin" element={<RequireAdmin><AdminOverview /></RequireAdmin>} />
+          <Route path="/admin/tutors" element={<RequireAdmin><AdminTutors /></RequireAdmin>} />
+          <Route path="/admin/tutors/:id" element={<RequireAdmin><AdminTutorDetail /></RequireAdmin>} />
+          <Route path="/admin/feedback" element={<RequireAdmin><FeedbackInbox /></RequireAdmin>} />
+          <Route path="/feedback/inbox" element={<Navigate to="/admin/feedback" replace />} />
         </Route>
       </Routes>
     </BrowserRouter>

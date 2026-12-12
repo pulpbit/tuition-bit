@@ -173,3 +173,28 @@ CREATE TABLE IF NOT EXISTS feedback (
 
 CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_user ON feedback(user_id, created_at);
+
+-- Admin panel (mirrors migration 0012).
+CREATE TABLE IF NOT EXISTS app_admins (
+  email TEXT PRIMARY KEY, -- lowercased
+  user_id TEXT,
+  note TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_admins_user ON app_admins(user_id);
+
+INSERT INTO app_admins (email, note)
+VALUES ('abdulsayed56@gmail.com', 'Owner')
+ON CONFLICT(email) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS tutor_directory (
+  tutor_id TEXT PRIMARY KEY, -- Clerk organization id or user id
+  clerk_type TEXT,           -- 'user' | 'org'
+  name TEXT,
+  email TEXT,
+  created_at TEXT,
+  last_seen_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tutor_directory_seen ON tutor_directory(last_seen_at);
