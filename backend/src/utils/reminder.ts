@@ -62,18 +62,8 @@ export function generateAccountMessage(student: LedgerStudent): string {
     ...(split.length ? [`*${split.join(' · ')}*`] : []),
     `*Total due:* ₹${total}`,
     ``,
-    `Please pay at the earliest. You can ignore this message if you have already paid.`,
-    ``,
-    `---`,
-    ``,
-    `*Dear Parents,*`,
-    ``,
-    `${student.name} ki fees pending hai.`,
-    ``,
-    `*Period:* ${ranges || '—'}`,
-    `*Total baaki:* ₹${total}`,
-    ``,
-    `Kripya jaldi payment karein. Agar payment ho chuka hai to is message ko ignore karein.`,
+    `Please pay as soon as possible.`,
+    
   ].join('\n')
 }
 
