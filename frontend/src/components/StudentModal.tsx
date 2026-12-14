@@ -4,12 +4,14 @@ import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
 import { indianMobileDigits } from '../lib/format';
 import { BOARDS, STANDARDS, schoolOptionsWithSaved } from '../lib/studentOptions';
-import type { Student } from '../types';
+import { usePlan } from '../lib/plan';
+import type { PlanInfo, Student } from '../types';
 
 interface StudentModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  onPlanLimit?: (plan: PlanInfo, adding: number) => void;
   student?: Student | null;
   schoolOptions: string[];
 }
@@ -41,8 +43,9 @@ const splitPipes = (value: string | null | undefined) =>
     .map((part) => part.trim())
     .filter(Boolean);
 
-export default function StudentModal({ isOpen, onClose, onSuccess, student, schoolOptions }: StudentModalProps) {
+export default function StudentModal({ isOpen, onClose, onSuccess, onPlanLimit, student, schoolOptions }: StudentModalProps) {
   const { getToken } = useAuth();
+  const { plan } = usePlan();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formData, setFormData] = useState(EMPTY);
@@ -191,6 +194,11 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
       }
 
       if (!res.ok) {
+        if (res.status === 403 && (data.code === 'plan_limit' || data.error === 'plan_limit')) {
+          onPlanLimit?.(data.plan, Number(data.adding || validChildren.length));
+          setError(data.message || 'Your plan limit has been reached.');
+          return;
+        }
         setError(data.error || 'Could not save this student.');
         return;
       }
@@ -204,6 +212,16 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
       setLoading(false);
     }
   };
+
+  const countedNow = children.filter(
+    (child) => ['active', 'on_leave'].includes(child.status || 'active'),
+  ).length;
+  const existingCounted = (student?.members || []).filter(
+    (member) => ['active', 'on_leave'].includes(member.status),
+  ).length;
+  const extraSlots = Math.max(0, countedNow - existingCounted);
+  const slotsAfter = (plan?.used ?? 0) + extraSlots;
+  const overPlan = Boolean(plan && slotsAfter > plan.limit);
 
   return (
     <div
@@ -256,6 +274,21 @@ export default function StudentModal({ isOpen, onClose, onSuccess, student, scho
                 </button>
               </div>
               <p className="mt-1 text-xs text-ink-400">Enter each child’s school and board separately. Board is optional.</p>
+
+              {plan && (
+                <div className={`mt-2 flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${
+                  overPlan
+                    ? 'bg-rose-50 font-semibold text-rose-700'
+                    : 'bg-brand-50 text-brand-800'
+                }`}>
+                  <Users className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {overPlan
+                      ? `This would use ${slotsAfter} students but your ${plan.label} plan allows ${plan.limit}. Upgrade before saving.`
+                      : `${plan.used} of ${plan.limit} students used on your ${plan.label} plan. This account adds ${countedNow}${extraSlots > 0 && extraSlots !== countedNow ? ` (${extraSlots} new)` : ''}.`}
+                  </span>
+                </div>
+              )}
 
               <div className="mt-2 space-y-2">
                 {children.map((child, index) => (

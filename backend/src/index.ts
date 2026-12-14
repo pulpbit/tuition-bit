@@ -4,6 +4,18 @@ import { clerkMiddleware, getAuth } from '@hono/clerk-auth'
 import remindersRoute from './routes/reminders'
 import feedbackRoute from './routes/feedback'
 import adminRoute from './routes/admin'
+import accountRoute from './routes/account'
+import pushRoute from './routes/push'
+import { isAdmin } from './lib/admin'
+import { sendPushToTutor } from './lib/push'
+import {
+  capacityError,
+  checkCapacity,
+  getPlanInfo,
+  getReminderPreferences,
+  todayIST,
+  type CapacityCheck,
+} from './lib/plans'
 import { checkAndCreateReminders } from './utils/reminder'
 import {
   clearRemindersForCycle,
@@ -83,32 +95,42 @@ api.use('*', async (c, next) => {
   const auth = getAuth(c)
   if (!auth?.userId) return c.json({ error: 'Unauthorized' }, 401)
 
-  // Record the workspace so admins can list every tutor that has used the app,
-  // even if the Clerk Backend API is unavailable. Failures here must never
-  // block the request, so the write is fire-and-forget.
-  const claims: any = auth.sessionClaims || {}
-  const email = String(claims.email || claims.primary_email || claims.email_address || '')
-    .trim()
-    .toLowerCase() || null
-  const name = [claims.first_name, claims.last_name]
-    .map((part) => String(part || '').trim())
-    .filter(Boolean)
-    .join(' ') || null
-  const workspaceId = auth.orgId || auth.userId
-  const upsert = c.env.DB.prepare(
-    `INSERT INTO tutor_directory (tutor_id, clerk_type, name, email, last_seen_at)
-     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(tutor_id) DO UPDATE SET
-       last_seen_at = CURRENT_TIMESTAMP,
-       name = COALESCE(excluded.name, tutor_directory.name),
-       email = COALESCE(excluded.email, tutor_directory.email)`,
-  ).bind(workspaceId, auth.orgId ? 'org' : 'user', name, email).run().catch(() => {
-    // The directory table may not exist on an un-migrated database.
+  // Admins are platform staff, not tuition workspaces. They must never appear
+  // in the teacher directory or consume a plan. The flag is reused by the
+  // student-capacity checks below.
+  const admin = await isAdmin(c).catch((error) => {
+    console.error('Admin check failed', error)
+    return false
   })
-  try {
-    c.executionCtx.waitUntil(upsert)
-  } catch (error) {
-    console.error('Could not record tutor directory activity', error)
+
+  if (!admin) {
+    // Record the workshop so admins can list every tutor that has used the app,
+    // even if the Clerk Backend API is unavailable. Failures here must never
+    // block the request, so the write is fire-and-forget.
+    const claims: any = auth.sessionClaims || {}
+    const email = String(claims.email || claims.primary_email || claims.email_address || '')
+      .trim()
+      .toLowerCase() || null
+    const name = [claims.first_name, claims.last_name]
+      .map((part) => String(part || '').trim())
+      .filter(Boolean)
+      .join(' ') || null
+    const workspaceId = auth.orgId || auth.userId
+    const upsert = c.env.DB.prepare(
+      `INSERT INTO tutor_directory (tutor_id, clerk_type, name, email, created_at, last_seen_at)
+       VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       ON CONFLICT(tutor_id) DO UPDATE SET
+         last_seen_at = CURRENT_TIMESTAMP,
+         name = COALESCE(excluded.name, tutor_directory.name),
+         email = COALESCE(excluded.email, tutor_directory.email)`,
+    ).bind(workspaceId, auth.orgId ? 'org' : 'user', name, email).run().catch(() => {
+      // The directory table may not exist on an un-migrated database.
+    })
+    try {
+      c.executionCtx.waitUntil(upsert)
+    } catch (error) {
+      console.error('Could not record tutor directory activity', error)
+    }
   }
 
   await next()
@@ -118,6 +140,29 @@ const newId = () => (globalThis as any).crypto.randomUUID()
 const tutorOf = (c: any): string => {
   const auth = getAuth(c)
   return auth!.orgId || auth!.userId!
+}
+
+/**
+ * Server-side plan gate. Only called when a request would put more children on
+ * the roster. Existing data is never blocked or deleted.
+ */
+async function capacityResponse(c: any, adding: number): Promise<Response | null> {
+  if (adding <= 0) return null
+  if (await isAdmin(c).catch(() => false)) return null
+  const check: CapacityCheck = await checkCapacity(c.env.DB, tutorOf(c), adding)
+  if (check.ok) return null
+  return c.json(capacityError(check), 403)
+}
+
+const MEMBER_STATUSES = ['active', 'on_leave', 'left', 'graduated'] as const
+const COUNTED_MEMBER_STATUSES = ['active', 'on_leave']
+
+function memberStatus(value: unknown): string {
+  return MEMBER_STATUSES.includes(String(value) as any) ? String(value) : 'active'
+}
+
+function countsTowardPlan(status: string): boolean {
+  return COUNTED_MEMBER_STATUSES.includes(status)
 }
 
 async function tableExists(db: any, tableName: string): Promise<boolean> {
@@ -316,6 +361,10 @@ api.post('/students', async (c) => {
   const accountSchool = String(body.school || memberDetails[0].school).trim()
   const accountBoard = String(body.board ?? memberDetails[0].board ?? '').trim() || null
 
+  const adding = memberDetails.filter((member) => countsTowardPlan(memberStatus(member.status))).length
+  const capacity = await capacityResponse(c, adding)
+  if (capacity) return capacity
+
   await c.env.DB.prepare(
     `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
@@ -344,8 +393,17 @@ api.post('/students', async (c) => {
 api.post('/students/bulk', async (c) => {
   const tutorId = tutorOf(c)
   const body = await c.req.json()
-  const students = body.students || []
-  let inserted = 0
+  const students = Array.isArray(body.students) ? body.students as any[] : []
+
+  // Parse and validate the whole batch first. Capacity is checked before any
+  // row is written, so a partially imported batch can never happen.
+  const prepared: Array<{
+    source: any
+    memberDetails: any[]
+    accountSchool: string
+    accountClass: string
+    joiningDate: string
+  }> = []
 
   for (const s of students) {
     const childRows = Array.isArray(s.members) && s.members.length > 0
@@ -381,30 +439,54 @@ api.post('/students/bulk', async (c) => {
         !member.name.trim() || !member.class_name.trim() || !member.school)
     ) continue
 
+    prepared.push({
+      source: s,
+      memberDetails,
+      accountSchool,
+      accountClass,
+      joiningDate: String(s.joining_date).slice(0, 10),
+    })
+  }
+
+  const adding = prepared.reduce(
+    (sum, row) => sum + row.memberDetails.filter(
+      (member) => countsTowardPlan(memberStatus(member.status)),
+    ).length,
+    0,
+  )
+  const capacity = await capacityResponse(c, adding)
+  if (capacity) return capacity
+
+  let inserted = 0
+  for (const row of prepared) {
+    const s = row.source
     const id = newId()
-    const joiningDate = String(s.joining_date).slice(0, 10)
 
     await c.env.DB.prepare(
       `INSERT INTO students (id, tutor_id, name, class_name, school, board, whatsapp, monthly_fee, joining_date, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     ).bind(
-      id, tutorId, s.name, accountClass, accountSchool, String(s.board ?? memberDetails[0].board ?? '').trim() || null,
-      s.whatsapp || null, Number(s.monthly_fee), joiningDate,
+      id, tutorId, s.name, row.accountClass, row.accountSchool,
+      String(s.board ?? row.memberDetails[0].board ?? '').trim() || null,
+      s.whatsapp || null, Number(s.monthly_fee), row.joiningDate,
     ).run()
 
-    for (const member of memberDetails) {
+    for (const member of row.memberDetails) {
       const memberId = newId()
       await c.env.DB.prepare(
         `INSERT INTO student_members (id, student_id, name, class_name, status, joined_on)
-         VALUES (?, ?, ?, ?, 'active', ?)`,
-      ).bind(memberId, id, member.name.trim(), member.class_name.trim(), joiningDate).run()
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        memberId, id, member.name.trim(), member.class_name.trim(),
+        memberStatus(member.status), row.joiningDate,
+      ).run()
       await saveMemberAcademics(c.env.DB, memberId, member.school, member.board)
     }
 
     await c.env.DB.prepare(
       `INSERT INTO student_enrollments (id, student_id, start_date, monthly_fee, class_snapshot, review_status)
        VALUES (?, ?, ?, ?, ?, 'confirmed')`,
-    ).bind(newId(), id, joiningDate, Number(s.monthly_fee), accountClass).run()
+    ).bind(newId(), id, row.joiningDate, Number(s.monthly_fee), row.accountClass).run()
 
     inserted++
   }
@@ -493,6 +575,25 @@ api.put('/students/:id', async (c) => {
   ) {
     return c.json({ error: 'Every child must have a name, class, and school.' }, 400)
   }
+
+  // Only positive changes consume plan slots: a new child, or a left/graduated
+  // child being reactivated. Renames and fee edits are always allowed.
+  if (memberDetails && student.accountStatus !== 'left') {
+    let adding = 0
+    for (const member of memberDetails) {
+      const nextStatus = memberStatus(member.status)
+      if (!countsTowardPlan(nextStatus)) continue
+      if (!member.id) {
+        adding++
+        continue
+      }
+      const existing = student.members.find((item) => item.id === member.id)
+      if (!existing || !countsTowardPlan(existing.status)) adding++
+    }
+    const capacity = await capacityResponse(c, adding)
+    if (capacity) return capacity
+  }
+
   const accountSchool = String(
     body.school || memberDetails?.find((member: { school: string }) => member.school)?.school || student.school,
   ).trim()
@@ -610,6 +711,13 @@ api.post('/students/:id/billing-start', async (c) => {
 
   const fee = Number(body.monthly_fee ?? student.ledger.monthlyFee ?? student.monthly_fee ?? 0)
   if (!fee || fee <= 0) return c.json({ error: 'A monthly fee is required.' }, 400)
+
+  // Re-opening a left account can put its children back on the roster.
+  if (student.accountStatus === 'left') {
+    const counted = student.members.filter((member) => countsTowardPlan(member.status)).length
+    const capacity = await capacityResponse(c, counted > 0 ? counted : 1)
+    if (capacity) return capacity
+  }
 
   // Close every open block, then open one from the new date. Closing first
   // keeps the "one active enrollment" rule intact.
@@ -1024,14 +1132,33 @@ api.post('/students/:id/reminders', async (c) => {
     return c.json({ error: 'There are no outstanding dues to remind about.' }, 400)
   }
 
-  const reminder = await createReminder(c.env.DB, student, 'manual')
+  const prefs = await getReminderPreferences(c.env.DB, tutorId)
+  const reminder = await createReminder(c.env.DB, student, 'manual', {
+    template: prefs.template,
+    tutorName: prefs.displayName,
+  })
   if (!reminder) return c.json({ error: 'Could not create a reminder.' }, 400)
   return c.json(reminder, 201)
 })
 
+async function notifyReminderDigests(env: any, tutors: Array<{ tutorId: string; count: number }>) {
+  if (tutors.length === 0) return
+  await Promise.allSettled(tutors.map((tutor) => sendPushToTutor(env, tutor.tutorId, {
+    title: tutor.count === 1 ? '1 fee reminder is ready' : `${tutor.count} fee reminders are ready`,
+    body: 'Open Tuition Bit to review and send them on WhatsApp.',
+    url: '/reminders',
+    tag: `reminders-${todayIST()}`,
+  })))
+}
+
 api.post('/trigger-reminders', async (c) => {
-  await checkAndCreateReminders(c.env)
-  return c.json({ message: 'Reminder check complete' })
+  const result = await checkAndCreateReminders(c.env)
+  try {
+    c.executionCtx.waitUntil(notifyReminderDigests(c.env, result.tutors))
+  } catch {
+    await notifyReminderDigests(c.env, result.tutors)
+  }
+  return c.json({ message: 'Reminder check complete', created: result.created })
 })
 
 api.route('/reminders', remindersRoute)
@@ -1114,6 +1241,15 @@ api.post('/students/:id/resume', async (c) => {
 
   const startDate = String(body.start_date || todayISO()).slice(0, 10)
   if (!parseDate(startDate)) return c.json({ error: 'A valid resume date is required.' }, 400)
+
+  // Resuming a left account brings its children back onto the roster.
+  if (student.accountStatus === 'left') {
+    const returning = student.members.filter(
+      (member) => ['active', 'on_leave', 'left'].includes(member.status),
+    ).length
+    const capacity = await capacityResponse(c, returning > 0 ? returning : 1)
+    if (capacity) return capacity
+  }
 
   const fee = Number(body.monthly_fee ?? student.ledger.monthlyFee ?? student.monthly_fee ?? 0)
   if (!fee || fee <= 0) return c.json({ error: 'A monthly fee is required.' }, 400)
@@ -1216,6 +1352,40 @@ api.post('/promotions/apply', async (c) => {
 
   const accounts = Array.isArray(body.accounts) ? body.accounts : []
   if (accounts.length === 0) return c.json({ error: 'No accounts were selected for promotion.' }, 400)
+
+  // A promotion can also reactivate a left child (or close one). Check the net
+  // effect before writing the batch.
+  let promotionDelta = 0
+  for (const account of accounts as any[]) {
+    const student = await loadStudentLedger(c.env.DB, tutorId, account.student_id)
+    if (!student) continue
+    const updates = new Map<string, any>(
+      (account.members || []).map((member: any) => [member.id, member]),
+    )
+    const accountCounted = student.accountStatus !== 'left'
+
+    for (const member of student.members) {
+      const update = updates.get(member.id)
+      if (!update) continue
+      const action = String(update.action || 'promote')
+      const wasCounted = accountCounted && countsTowardPlan(member.status)
+      let willCount = wasCounted
+
+      if (action === 'left' || action === 'graduated') {
+        willCount = false
+      } else if (action === 'promote') {
+        const newClass = String(update.new_class || nextClassFor(member.class_name) || member.class_name)
+        willCount = newClass.toLowerCase() !== 'graduated'
+      }
+
+      if (willCount && !wasCounted) promotionDelta++
+      if (!willCount && wasCounted) promotionDelta--
+    }
+  }
+  if (promotionDelta > 0) {
+    const capacity = await capacityResponse(c, promotionDelta)
+    if (capacity) return capacity
+  }
 
   const batchId = newId()
   await c.env.DB.prepare(
@@ -1491,9 +1661,24 @@ api.route('/admin', adminRoute)
 
 api.route('/feedback', feedbackRoute)
 
+/* ------------------------------------------------------------------ */
+/* Account, settings, plans and privacy                                */
+/* ------------------------------------------------------------------ */
+
+api.route('/account', accountRoute)
+
+/* ------------------------------------------------------------------ */
+/* Web Push notifications                                              */
+/* ------------------------------------------------------------------ */
+
+api.route('/push', pushRoute)
+
 export default {
   fetch: app.fetch,
-  async scheduled(_event: any, env: any, _ctx: any) {
-    await checkAndCreateReminders(env)
+  async scheduled(_event: any, env: any, ctx: any) {
+    const result = await checkAndCreateReminders(env)
+    const digest = notifyReminderDigests(env, result.tutors)
+    if (ctx?.waitUntil) ctx.waitUntil(digest)
+    else await digest
   },
 }

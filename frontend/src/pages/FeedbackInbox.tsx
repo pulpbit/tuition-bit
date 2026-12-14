@@ -20,6 +20,9 @@ export default function FeedbackInbox() {
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<'all' | 'new' | 'reviewing' | 'resolved'>('all');
   const [updating, setUpdating] = useState<string | null>(null);
+  const [replyFor, setReplyFor] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -73,6 +76,32 @@ export default function FeedbackInbox() {
       console.error(err);
     } finally {
       setUpdating(null);
+    }
+  };
+
+  const sendReply = async (item: FeedbackItem) => {
+    if (replyText.trim().length < 2) return;
+    setReplyBusy(true);
+    try {
+      const token = await getToken();
+      const res = await fetch(`${API_URL}/api/feedback/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ admin_reply: replyText.trim() }),
+      });
+      if (res.ok) {
+        setItems((prev) => prev.map((row) => (
+          row.id === item.id
+            ? { ...row, admin_reply: replyText.trim(), status: 'resolved', replied_at: new Date().toISOString() }
+            : row
+        )));
+        setReplyFor(null);
+        setReplyText('');
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setReplyBusy(false);
     }
   };
 
@@ -186,8 +215,54 @@ export default function FeedbackInbox() {
                       <CheckCircle2 className="h-3 w-3" /> Resolve
                     </button>
                   )}
+                  <button
+                    onClick={() => {
+                      setReplyFor(item.id);
+                      setReplyText(item.admin_reply ?? '');
+                    }}
+                    className="btn btn-primary !px-3 !py-1.5 !text-xs"
+                  >
+                    <MessageSquareText className="h-3 w-3" /> {item.admin_reply ? 'Edit reply' : 'Reply'}
+                  </button>
                 </div>
               </div>
+
+              {item.admin_reply && replyFor !== item.id && (
+                <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2">
+                  <p className="text-[11px] font-bold text-emerald-800">Replied to the tutor</p>
+                  <p className="mt-0.5 text-sm whitespace-pre-wrap text-emerald-900">{item.admin_reply}</p>
+                </div>
+              )}
+
+              {replyFor === item.id && (
+                <div className="mt-3 rounded-xl border border-ink-200 p-3">
+                  <label htmlFor={`reply-${item.id}`} className="label">
+                    Reply — the tutor sees this in their app
+                  </label>
+                  <textarea
+                    id={`reply-${item.id}`}
+                    value={replyText}
+                    onChange={(event) => setReplyText(event.target.value)}
+                    rows={3}
+                    maxLength={2000}
+                    className="input resize-none"
+                    placeholder="Thanks for reporting this. We have fixed it in today's update..."
+                  />
+                  <div className="mt-2 flex justify-end gap-2">
+                    <button onClick={() => setReplyFor(null)} className="btn btn-secondary !py-1.5 !text-xs">
+                      Cancel
+                    </button>
+                    <button
+                      onClick={() => sendReply(item)}
+                      disabled={replyBusy || replyText.trim().length < 2}
+                      className="btn btn-primary !py-1.5 !text-xs"
+                    >
+                      {replyBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                      Send reply
+                    </button>
+                  </div>
+                </div>
+              )}
             </article>
           ))}
         </div>

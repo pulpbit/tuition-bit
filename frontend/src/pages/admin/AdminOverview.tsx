@@ -115,8 +115,8 @@ export default function AdminOverview() {
         />
         <StatCard
           label="Students"
-          value={String(overview.students.total)}
-          sub={`${overview.students.active} active · ${overview.students.onLeave} on leave`}
+          value={String(overview.students.children ?? overview.students.total)}
+          sub={`${overview.students.total} family accounts · ${overview.students.active} active`}
           icon={Users}
           tone="emerald"
         />
@@ -135,6 +135,35 @@ export default function AdminOverview() {
           tone="slate"
         />
       </div>
+
+      <section className="card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-base font-bold text-ink-900">Subscriptions</h3>
+            <p className="text-xs text-ink-500">Arranged on WhatsApp, activated by hand.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(overview.tutors.plans ? Object.entries(overview.tutors.plans) : []).map(([key, count]) => (
+              <span key={key} className="badge border-ink-200 bg-ink-50 text-ink-600">
+                {key} · {count}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[
+            { label: 'Paid plans', value: String(overview.tutors.paid ?? 0) },
+            { label: 'Free / expired', value: String((overview.tutors.free ?? 0) + (overview.tutors.expired ?? 0)) },
+            { label: 'Expiring in 7 days', value: String(overview.tutors.expiringSoon ?? 0) },
+            { label: 'Monthly recurring', value: inr(overview.tutors.mrr ?? 0) },
+          ].map((item) => (
+            <div key={item.label} className="rounded-xl bg-ink-50 px-4 py-3">
+              <p className="text-[11px] font-semibold tracking-wide text-ink-500 uppercase">{item.label}</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-ink-900 tabular">{item.value}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="card p-5">

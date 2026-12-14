@@ -18,7 +18,9 @@ import {
   whatsAppLinkNumber,
 } from '../lib/format';
 import { redirectWhatsAppMessage } from '../lib/whatsapp';
-import type { LedgerCycle, Payment, Reminder, Student } from '../types';
+import { isPlanLimitError } from '../lib/plan';
+import PlanLimitDialog from '../components/PlanLimitDialog';
+import type { LedgerCycle, Payment, PlanInfo, Reminder, Student } from '../types';
 
 const MODES = [
   { key: 'Cash', icon: Banknote, active: 'border-emerald-500 bg-emerald-50 text-emerald-700', idle: 'border-ink-200 text-ink-500 hover:border-emerald-300 hover:bg-emerald-50/50' },
@@ -71,6 +73,7 @@ export default function StudentDetails() {
     monthly_fee: 0,
   });
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [planBlock, setPlanBlock] = useState<{ plan: PlanInfo; adding: number } | null>(null);
   const [reminderBusy, setReminderBusy] = useState(false);
 
   const fetchData = useCallback(async () => {
@@ -319,7 +322,12 @@ export default function StudentDetails() {
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not update this account.');
+      if (!res.ok) {
+        if (isPlanLimitError(data)) {
+          setPlanBlock({ plan: data.plan, adding: Number(data.adding || 1) });
+        }
+        throw new Error(data.error || 'Could not update this account.');
+      }
       setNotice(data.message || 'Account updated.');
       setLifecycle(null);
       await fetchData();
@@ -1056,6 +1064,13 @@ export default function StudentDetails() {
           </div>
         </div>
       )}
+
+      <PlanLimitDialog
+        open={planBlock !== null}
+        onClose={() => setPlanBlock(null)}
+        plan={planBlock?.plan ?? null}
+        adding={planBlock?.adding ?? 1}
+      />
     </div>
   );
 }

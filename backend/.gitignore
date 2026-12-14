@@ -31,3 +31,7 @@ lerna-debug.log*
 
 # misc
 .DS_Store
+
+# Database backups (contain real data - never commit)
+backup-*.sql
+*.sql.export

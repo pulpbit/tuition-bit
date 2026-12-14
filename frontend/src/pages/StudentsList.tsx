@@ -1,13 +1,15 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '@clerk/clerk-react';
-import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Trash2, GraduationCap, AlertTriangle, ChevronRight } from 'lucide-react';
+import { Plus, Search, Pencil, Upload, Users, X, ArrowUpDown, Trash2, GraduationCap, AlertTriangle, ChevronRight, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { API_URL } from '../lib/api';
 import { inr, formatDate } from '../lib/format';
 import { schoolOptionsWithSaved } from '../lib/studentOptions';
-import type { AccountStatus, Student } from '../types';
+import { usePlan } from '../lib/plan';
+import type { AccountStatus, PlanInfo, Student } from '../types';
 import StudentModal from '../components/StudentModal';
 import BulkImportModal from '../components/BulkImportModal';
+import PlanLimitDialog from '../components/PlanLimitDialog';
 
 type SortKey = 'name' | 'monthly_fee' | 'joining_date';
 type Tab = 'all' | AccountStatus;
@@ -34,6 +36,7 @@ const MEMBER_TONE: Record<string, string> = {
 
 export default function StudentsList() {
   const { getToken } = useAuth();
+  const { plan, refresh: refreshPlan } = usePlan();
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -44,6 +47,7 @@ export default function StudentsList() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isBulkOpen, setIsBulkOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [planDialog, setPlanDialog] = useState<{ plan: PlanInfo | null; adding: number } | null>(null);
   const schoolOptions = useMemo(
     () => schoolOptionsWithSaved(students.flatMap((student) => (student.members || []).map((member) => member.school))),
     [students],
@@ -120,6 +124,28 @@ export default function StudentsList() {
     setIsModalOpen(true);
   };
 
+  const handleSaved = () => {
+    fetchStudents();
+    refreshPlan();
+  };
+
+  const openAddStudent = () => {
+    if (plan && plan.remaining <= 0) {
+      setPlanDialog({ plan, adding: 1 });
+      return;
+    }
+    setSelectedStudent(null);
+    setIsModalOpen(true);
+  };
+
+  const openBulkImport = () => {
+    if (plan && plan.remaining <= 0) {
+      setPlanDialog({ plan, adding: 1 });
+      return;
+    }
+    setIsBulkOpen(true);
+  };
+
   const handleDeleteStudent = async (student: Student) => {
     if (
       !window.confirm(
@@ -137,6 +163,7 @@ export default function StudentsList() {
       });
       if (res.ok) {
         fetchStudents();
+        refreshPlan();
       } else {
         const data = await res.json().catch(() => ({}));
         window.alert(data.error || 'Failed to delete this student.');
@@ -175,21 +202,53 @@ export default function StudentsList() {
             <GraduationCap className="h-4 w-4" />
             <span className="hidden sm:inline">Promote</span>
           </Link>
-          <button onClick={() => setIsBulkOpen(true)} className="btn btn-secondary">
+          <button onClick={openBulkImport} className="btn btn-secondary">
             <Upload className="h-4 w-4" />
             <span className="hidden sm:inline">Bulk import</span>
           </button>
-          <button
-            onClick={() => {
-              setSelectedStudent(null);
-              setIsModalOpen(true);
-            }}
-            className="btn btn-primary"
-          >
+          <button onClick={openAddStudent} className="btn btn-primary">
             <Plus className="h-4 w-4" /> Add student
           </button>
         </div>
       </div>
+
+      {plan && (
+        <div className={`card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between ${
+          plan.overLimit ? 'border-rose-200 bg-rose-50/60' : ''
+        }`}>
+          <div className="flex min-w-0 items-center gap-3">
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
+              plan.overLimit ? 'bg-rose-100 text-rose-700' : 'bg-brand-50 text-brand-700'
+            }`}>
+              <Sparkles className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink-900">
+                {plan.status === 'expired' ? 'Plan expired · Free limit active' : `${plan.label} plan`}
+                <span className="ml-2 text-ink-500 tabular">{plan.used} / {plan.limit} students</span>
+              </p>
+              <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-ink-200">
+                <div
+                  className={`h-full rounded-full ${
+                    plan.overLimit ? 'bg-rose-500' : plan.remaining <= 2 ? 'bg-amber-400' : 'bg-brand-500'
+                  }`}
+                  style={{ width: `${Math.max(3, Math.min(100, Math.round((plan.used / Math.max(plan.limit, 1)) * 100)))}%` }}
+                />
+              </div>
+              <p className="mt-1 text-xs text-ink-500">
+                {plan.overLimit
+                  ? 'You are above your plan limit. Existing students are safe; upgrade to add more.'
+                  : plan.remaining <= 2
+                    ? `${plan.remaining} slot${plan.remaining === 1 ? '' : 's'} left. Left or graduated students free a slot.`
+                    : `${plan.remaining} slots available. Siblings each use one slot.`}
+              </p>
+            </div>
+          </div>
+          <Link to="/settings#plan" className="btn btn-secondary shrink-0">
+            {plan.status === 'active' ? 'Manage plan' : 'Upgrade plan'}
+          </Link>
+        </div>
+      )}
 
       {reviewCount > 0 && (
         <Link
@@ -313,7 +372,7 @@ export default function StudentsList() {
               </p>
             </div>
             {!query && tab !== 'left' && (
-              <button onClick={() => setIsModalOpen(true)} className="btn btn-primary mt-1">
+              <button onClick={openAddStudent} className="btn btn-primary mt-1">
                 <Plus className="h-4 w-4" /> Add student
               </button>
             )}
@@ -467,7 +526,8 @@ export default function StudentsList() {
       <StudentModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSuccess={fetchStudents}
+        onSuccess={handleSaved}
+        onPlanLimit={(rejected, adding) => setPlanDialog({ plan: rejected, adding })}
         student={selectedStudent}
         schoolOptions={schoolOptions}
       />
@@ -475,7 +535,15 @@ export default function StudentsList() {
       <BulkImportModal
         isOpen={isBulkOpen}
         onClose={() => setIsBulkOpen(false)}
-        onSuccess={fetchStudents}
+        onSuccess={handleSaved}
+        onPlanLimit={(rejected, adding) => setPlanDialog({ plan: rejected, adding })}
+      />
+
+      <PlanLimitDialog
+        open={Boolean(planDialog)}
+        onClose={() => setPlanDialog(null)}
+        plan={planDialog?.plan}
+        adding={planDialog?.adding ?? 1}
       />
     </div>
   );

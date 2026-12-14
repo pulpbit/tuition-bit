@@ -1,15 +1,22 @@
 import { Hono } from 'hono'
-import { adminEmail, isAdmin } from '../lib/admin'
+import { adminEmail, isAdmin, splitEnv } from '../lib/admin'
 import {
   getClerkOrganizationMembers,
   getClerkUser,
   listAllClerkOrganizations,
   listAllClerkUsers,
-  listClerkOrganizations,
-  listClerkUsers,
 } from '../lib/clerk'
 import type { ClerkOrganizationSummary, ClerkUserSummary } from '../lib/clerk'
 import { loadTutorLedger } from '../lib/ledger'
+import {
+  PLAN_CATALOG,
+  daysFromNow,
+  getPlanInfo,
+  isPlanKey,
+  planLimitFor,
+  planPrice,
+  todayIST,
+} from '../lib/plans'
 
 type Bindings = {
   DB: any
@@ -34,6 +41,7 @@ interface Workspace {
 
 interface TutorAggregate {
   students: number
+  children: number
   activeStudents: number
   onLeaveStudents: number
   leftStudents: number
@@ -42,6 +50,12 @@ interface TutorAggregate {
   lastPaymentAt: string | null
   lastStudentAt: string | null
   plan: string | null
+  planStatus: string | null
+  planLimit: number | null
+  planStartedAt: string | null
+  planExpiresAt: string | null
+  planNote: string | null
+  planPrice: number
   billingEngine: string | null
 }
 
@@ -127,14 +141,37 @@ async function loadClerkDirectory(env: Bindings): Promise<{
   return directoryCache
 }
 
+async function loadAdminIdentities(c: any): Promise<{ emails: Set<string>; userIds: Set<string> }> {
+  const emails = new Set(splitEnv(c.env.ADMIN_EMAILS))
+  const userIds = new Set(splitEnv(c.env.ADMIN_USER_IDS))
+  try {
+    const rows = await c.env.DB.prepare('SELECT email, user_id FROM app_admins').all()
+    for (const row of (rows.results || []) as any[]) {
+      if (row.email) emails.add(String(row.email).trim().toLowerCase())
+      if (row.user_id) userIds.add(String(row.user_id).trim().toLowerCase())
+    }
+  } catch (error) {
+    console.error('Could not load admin identities', error)
+  }
+  return { emails, userIds }
+}
+
 async function buildWorkspaces(c: any): Promise<Workspace[]> {
-  const [directory, clerk] = await Promise.all([
+  const [directory, clerk, admins] = await Promise.all([
     loadDirectory(c.env.DB),
     loadClerkDirectory(c.env),
+    loadAdminIdentities(c),
   ])
+
+  const isAdminWorkspace = (id: string | null | undefined, email: string | null | undefined) => {
+    if (id && admins.userIds.has(String(id).trim().toLowerCase())) return true
+    if (email && admins.emails.has(String(email).trim().toLowerCase())) return true
+    return false
+  }
 
   const byId = new Map<string, Workspace>()
   for (const row of directory) {
+    if (isAdminWorkspace(row.tutor_id, row.email)) continue
     byId.set(row.tutor_id, {
       id: row.tutor_id,
       type: row.clerk_type === 'org' ? 'org' : 'user',
@@ -149,6 +186,7 @@ async function buildWorkspaces(c: any): Promise<Workspace[]> {
   }
 
   for (const user of clerk.users) {
+    if (isAdminWorkspace(user.id, user.email)) continue
     const existing = byId.get(user.id)
     byId.set(user.id, {
       id: user.id,
@@ -188,6 +226,7 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
     if (!value) {
       value = {
         students: 0,
+        children: 0,
         activeStudents: 0,
         onLeaveStudents: 0,
         leftStudents: 0,
@@ -196,6 +235,12 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
         lastPaymentAt: null,
         lastStudentAt: null,
         plan: null,
+        planStatus: null,
+        planLimit: null,
+        planStartedAt: null,
+        planExpiresAt: null,
+        planNote: null,
+        planPrice: 0,
         billingEngine: null,
       }
       map.set(tutorId, value)
@@ -204,7 +249,7 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
   }
 
   try {
-    const [studentResult, paymentResult, settingsResult] = await Promise.all([
+    const [studentResult, childResult, paymentResult, settingsResult] = await Promise.all([
       db.prepare(
         `SELECT tutor_id,
            COUNT(*) AS students,
@@ -218,6 +263,19 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
       ).all(),
       db.prepare(
         `SELECT s.tutor_id AS tutor_id,
+           COALESCE(SUM(COALESCE(m.cnt, 1)), 0) AS children
+         FROM students s
+         LEFT JOIN (
+           SELECT student_id, COUNT(*) AS cnt
+           FROM student_members
+           WHERE status IN ('active', 'on_leave')
+           GROUP BY student_id
+         ) m ON m.student_id = s.id
+         WHERE s.archived_at IS NULL AND s.status <> 'left'
+         GROUP BY s.tutor_id`,
+      ).all(),
+      db.prepare(
+        `SELECT s.tutor_id AS tutor_id,
            COALESCE(SUM(p.amount), 0) AS collected,
            SUM(CASE WHEN substr(p.payment_date, 1, 7) = ? THEN p.amount ELSE 0 END) AS collected_this_month,
            MAX(p.payment_date) AS last_payment_at
@@ -226,7 +284,11 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
          WHERE COALESCE(p.voided_at, '') = ''
          GROUP BY s.tutor_id`,
       ).bind(month).all(),
-      db.prepare('SELECT tutor_id, plan_type, billing_engine FROM tutor_settings').all(),
+      db.prepare(
+        `SELECT tutor_id, plan_type, plan_status, student_limit, plan_started_at,
+                plan_expires_at, plan_note, billing_engine
+         FROM tutor_settings`,
+      ).all(),
     ])
 
     for (const row of (studentResult.results || []) as any[]) {
@@ -236,6 +298,10 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
       value.onLeaveStudents = Number(row.on_leave_students || 0)
       value.leftStudents = Number(row.left_students || 0)
       value.lastStudentAt = row.last_student_at || null
+    }
+
+    for (const row of (childResult.results || []) as any[]) {
+      entry(String(row.tutor_id)).children = Number(row.children || 0)
     }
 
     for (const row of (paymentResult.results || []) as any[]) {
@@ -248,6 +314,12 @@ async function loadAggregates(db: any, month: string): Promise<Map<string, Tutor
     for (const row of (settingsResult.results || []) as any[]) {
       const value = entry(String(row.tutor_id))
       value.plan = row.plan_type || null
+      value.planStatus = row.plan_status || null
+      value.planLimit = Number(row.student_limit || 0) || null
+      value.planStartedAt = row.plan_started_at || null
+      value.planExpiresAt = row.plan_expires_at || null
+      value.planNote = row.plan_note || null
+      value.planPrice = planPrice(row.plan_type, 0)
       value.billingEngine = row.billing_engine || null
     }
   } catch (error) {
@@ -265,6 +337,16 @@ function serializeTutor(workspace: Workspace, aggregate: TutorAggregate | undefi
     timestamp(aggregate?.lastStudentAt),
     timestamp(workspace.createdAt),
   )
+  const today = todayIST()
+  const storedStatus = aggregate?.planStatus || 'free'
+  const expiresAt = aggregate?.planExpiresAt ? String(aggregate.planExpiresAt).slice(0, 10) : null
+  const expired = storedStatus === 'active' && expiresAt !== null && expiresAt < today
+  const active = storedStatus === 'active' && !expired
+  const limit = active
+    ? (aggregate?.planLimit || planLimitFor(aggregate?.plan || 'free'))
+    : 10
+  const children = aggregate?.children ?? 0
+
   return {
     id: workspace.id,
     type: workspace.type,
@@ -277,11 +359,17 @@ function serializeTutor(workspace: Workspace, aggregate: TutorAggregate | undefi
     membersCount: workspace.membersCount,
     lastPaymentAt: aggregate?.lastPaymentAt || null,
     lastActivityAt: isoOrNull(lastActivity),
-    plan: aggregate?.plan || null,
+    plan: active ? (aggregate?.plan || 'free') : 'free',
+    planStatus: active ? 'active' : expired ? 'expired' : storedStatus === 'cancelled' ? 'cancelled' : 'free',
+    planLimit: limit,
+    planExpiresAt: expiresAt,
+    planPrice: active ? planPrice(aggregate?.plan || 'free', 0) : 0,
+    planNote: aggregate?.planNote || null,
     billingEngine: aggregate?.billingEngine || null,
     hasData: Boolean(aggregate && (aggregate.students > 0 || aggregate.collected > 0)),
     counts: {
       students: aggregate?.students ?? 0,
+      children,
       activeStudents: aggregate?.activeStudents ?? 0,
       onLeaveStudents: aggregate?.onLeaveStudents ?? 0,
       leftStudents: aggregate?.leftStudents ?? 0,
@@ -289,6 +377,42 @@ function serializeTutor(workspace: Workspace, aggregate: TutorAggregate | undefi
       collectedThisMonth: aggregate?.collectedThisMonth ?? 0,
     },
   }
+}
+
+function summarizePlans(workspaces: any[]) {
+  const distribution: Record<string, number> = {
+    free: 0,
+    starter: 0,
+    growth: 0,
+    pro: 0,
+    custom: 0,
+  }
+  let active = 0
+  let free = 0
+  let expired = 0
+  let mrr = 0
+  let expiringSoon = 0
+  const soon = daysFromNow(7)
+
+  for (const workspace of workspaces) {
+    const status = String(workspace.planStatus || 'free')
+    const plan = String(workspace.plan || 'free')
+
+    if (status !== 'active') {
+      if (status === 'expired') expired++
+      else free++
+      distribution.free = (distribution.free || 0) + 1
+      continue
+    }
+
+    active++
+    mrr += Number(workspace.planPrice || 0)
+    distribution[plan] = (distribution[plan] || 0) + 1
+    const expiresAt = workspace.planExpiresAt ? String(workspace.planExpiresAt).slice(0, 10) : null
+    if (expiresAt && expiresAt <= soon) expiringSoon++
+  }
+
+  return { active, free, expired, mrr, expiringSoon, distribution }
 }
 
 // Access lookup lives before the guard so the UI can ask without a 403.
@@ -313,18 +437,31 @@ admin.get('/overview', async (c) => {
     studentActive,
     studentOnLeave,
     studentLeft,
+    studentChildren,
     collectedAllTime,
     collectedThisMonth,
     workspacesWithData,
-    directoryCount,
     newTutorsThisMonth,
     feedbackTotal,
     feedbackNew,
+    workspaces,
   ] = await Promise.all([
     safeCount(db, 'SELECT COUNT(*) AS c FROM students WHERE archived_at IS NULL'),
     safeCount(db, "SELECT COUNT(*) AS c FROM students WHERE archived_at IS NULL AND status = 'active'"),
     safeCount(db, "SELECT COUNT(*) AS c FROM students WHERE archived_at IS NULL AND status = 'on_leave'"),
     safeCount(db, "SELECT COUNT(*) AS c FROM students WHERE archived_at IS NULL AND status = 'left'"),
+    safeCount(
+      db,
+      `SELECT COALESCE(SUM(COALESCE(m.cnt, 1)), 0) AS c
+       FROM students s
+       LEFT JOIN (
+         SELECT student_id, COUNT(*) AS cnt
+         FROM student_members
+         WHERE status IN ('active', 'on_leave')
+         GROUP BY student_id
+       ) m ON m.student_id = s.id
+       WHERE s.archived_at IS NULL AND s.status <> 'left'`,
+    ),
     safeCount(db, "SELECT COALESCE(SUM(amount), 0) AS c FROM payments WHERE COALESCE(voided_at, '') = ''"),
     safeCount(
       db,
@@ -332,36 +469,31 @@ admin.get('/overview', async (c) => {
       month,
     ),
     safeCount(db, 'SELECT COUNT(DISTINCT tutor_id) AS c FROM students'),
-    safeCount(db, 'SELECT COUNT(*) AS c FROM tutor_directory'),
     safeCount(db, 'SELECT COUNT(*) AS c FROM tutor_directory WHERE substr(created_at, 1, 7) = ?', month),
     safeCount(db, 'SELECT COUNT(*) AS c FROM feedback'),
     safeCount(db, "SELECT COUNT(*) AS c FROM feedback WHERE status = 'new'"),
+    buildWorkspaces(c),
   ])
 
-  let clerkUsers = 0
-  let clerkOrganizations = 0
-  try {
-    const [users, organizations] = await Promise.all([
-      listClerkUsers(c.env, { limit: 1 }),
-      listClerkOrganizations(c.env, { limit: 1 }),
-    ])
-    clerkUsers = users.totalCount
-    clerkOrganizations = organizations.totalCount
-  } catch (error) {
-    console.error('Clerk overview counts failed', error)
-  }
-
-  const tutorTotal = clerkUsers + clerkOrganizations || directoryCount || workspacesWithData
+  const planSummary = summarizePlans(workspaces)
+  const organizations = workspaces.filter((workspace) => workspace.type === 'org').length
 
   return c.json({
     tutors: {
-      total: tutorTotal,
+      total: workspaces.length,
       withData: workspacesWithData,
       newThisMonth: newTutorsThisMonth,
-      organizations: clerkOrganizations,
+      organizations,
+      paid: planSummary.active,
+      free: planSummary.free,
+      expired: planSummary.expired,
+      expiringSoon: planSummary.expiringSoon,
+      mrr: planSummary.mrr,
+      plans: planSummary.distribution,
     },
     students: {
       total: studentTotal,
+      children: studentChildren,
       active: studentActive,
       onLeave: studentOnLeave,
       left: studentLeft,
@@ -479,7 +611,7 @@ admin.get('/tutors/:tutorId', async (c) => {
     }
   }
 
-  const [members, studentResult, paymentResult, feedbackResult] = await Promise.all([
+  const [members, studentResult, paymentResult, feedbackResult, planInfo, planEventsResult] = await Promise.all([
     workspace.type === 'org'
       ? getClerkOrganizationMembers(c.env, tutorId)
       : Promise.resolve([]),
@@ -503,6 +635,14 @@ admin.get('/tutors/:tutorId', async (c) => {
        WHERE org_id = ?
        ORDER BY created_at DESC
        LIMIT 50`,
+    ).bind(tutorId).all().catch(() => ({ results: [] })),
+    getPlanInfo(db, tutorId),
+    db.prepare(
+      `SELECT id, action, from_plan, to_plan, student_limit, expires_at, note, created_by, created_at
+       FROM plan_events
+       WHERE tutor_id = ?
+       ORDER BY created_at DESC
+       LIMIT 20`,
     ).bind(tutorId).all().catch(() => ({ results: [] })),
   ])
 
@@ -542,8 +682,14 @@ admin.get('/tutors/:tutorId', async (c) => {
   return c.json({
     tutor: {
       ...serializeTutor(workspace, aggregate),
+      planStatus: planInfo.status,
+      plan: planInfo.plan,
+      planLimit: planInfo.limit,
+      planExpiresAt: planInfo.expiresAt,
+      planPrice: planInfo.price,
       counts: {
         students: aggregate?.students ?? students.length,
+        children: planInfo.used,
         activeStudents: aggregate?.activeStudents ?? 0,
         onLeaveStudents: aggregate?.onLeaveStudents ?? 0,
         leftStudents: aggregate?.leftStudents ?? 0,
@@ -552,10 +698,94 @@ admin.get('/tutors/:tutorId', async (c) => {
         outstanding,
       },
     },
+    plan: planInfo,
+    plan_catalog: PLAN_CATALOG,
+    plan_events: planEventsResult.results || [],
     members,
     students: studentPayload,
     payments: paymentResult.results || [],
     feedback: feedbackResult.results || [],
+  })
+})
+
+/**
+ * Activate, change or extend a tutor's plan. Plan changes are deliberately
+ * manual: the owner confirms payment on WhatsApp, then clicks here.
+ */
+admin.patch('/tutors/:tutorId/plan', async (c) => {
+  const db = c.env.DB
+  const tutorId = c.req.param('tutorId')
+  const body = await c.req.json().catch(() => ({}))
+
+  const before = await getPlanInfo(db, tutorId)
+  const plan = String(body.plan || '').trim()
+  if (!isPlanKey(plan)) {
+    return c.json({ error: 'Plan must be free, starter, growth, pro or custom.' }, 400)
+  }
+
+  const note = body.note !== undefined ? String(body.note || '').trim().slice(0, 500) || null : null
+  const requestedDays = Number(body.days ?? 30)
+  const days = Number.isFinite(requestedDays) ? Math.min(Math.max(Math.trunc(requestedDays), 1), 3650) : 30
+
+  if (plan === 'free') {
+    await db.prepare(
+      `UPDATE tutor_settings
+       SET plan_type = 'free', plan_status = 'free', student_limit = 10,
+           plan_started_at = NULL, plan_expires_at = NULL,
+           plan_note = ?, plan_updated_at = CURRENT_TIMESTAMP
+       WHERE tutor_id = ?`,
+    ).bind(note, tutorId).run()
+  } else {
+    const customLimit = Number(body.student_limit ?? 0)
+    const limit = plan === 'custom'
+      ? Math.max(1, Math.min(Math.trunc(customLimit) || 1, 10_000))
+      : planLimitFor(plan)
+    if (plan === 'custom' && !customLimit) {
+      return c.json({ error: 'A custom plan needs a student limit.' }, 400)
+    }
+
+    // Extending a live plan adds days from its current expiry; otherwise start
+    // from today.
+    const extend = Boolean(body.extend)
+    const currentExpiry = before.expiresAt
+    const base = extend && currentExpiry && currentExpiry >= todayIST()
+      ? currentExpiry
+      : todayIST()
+    const baseDate = new Date(`${base}T00:00:00Z`)
+    baseDate.setUTCDate(baseDate.getUTCDate() + days)
+    const expiry = baseDate.toISOString().slice(0, 10)
+
+    await db.prepare(
+      `UPDATE tutor_settings
+       SET plan_type = ?, plan_status = 'active', student_limit = ?,
+           plan_started_at = COALESCE(?, CURRENT_TIMESTAMP), plan_expires_at = ?,
+           plan_note = ?, plan_updated_at = CURRENT_TIMESTAMP
+       WHERE tutor_id = ?`,
+    ).bind(plan, limit, before.startedAt || todayIST(), expiry, note, tutorId).run()
+  }
+
+  const after = await getPlanInfo(db, tutorId)
+  const eventId = (globalThis as any).crypto.randomUUID()
+  await db.prepare(
+    `INSERT INTO plan_events
+       (id, tutor_id, action, from_plan, to_plan, student_limit, expires_at, note, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    eventId,
+    tutorId,
+    plan === 'free' ? 'free' : body.extend ? 'extend' : before.status === 'free' ? 'activate' : 'change',
+    before.plan,
+    after.plan,
+    after.limit,
+    after.expiresAt,
+    note,
+    (await adminEmail(c)) || null,
+  ).run()
+
+  return c.json({
+    message: plan === 'free' ? 'Plan set to Free.' : `${after.label} plan activated.`,
+    plan: after,
+    catalog: PLAN_CATALOG,
   })
 })
 

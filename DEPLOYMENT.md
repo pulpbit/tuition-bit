@@ -105,8 +105,46 @@ ADMIN_EMAILS=abdulsayed56@gmail.com
 
 ---
 
-## Step 4: Deploy Backend (Cloudflare Workers)
+---
 
+## Step 3c: Enable Mobile Notifications (Web Push)
+
+Push is optional. Without the secrets below, the app still works and the in-app
+badge on **Reminders** keeps counting new reminders — nothing breaks, nothing is
+retried in a loop.
+
+1. Generate a key pair (run once, never share the private key):
+   ```bash
+   cd backend
+   node scripts/vapid-keys.mjs
+   ```
+2. Store both values as Worker secrets:
+   ```bash
+   npx wrangler secret put VAPID_PUBLIC_KEY    # paste the 65-byte public key
+   npx wrangler secret put VAPID_PRIVATE_KEY   # paste the private key
+   ```
+   `VAPID_SUBJECT` is already set in `backend/wrangler.json`. Change it if the
+   contact email changes.
+3. Redeploy (`npx wrangler deploy`) so the Worker picks up the secrets, then in
+   the app: **Settings → Mobile notifications → Turn on**.
+4. Local development: add the same two keys to `backend/.dev.vars`.
+
+Notes:
+
+- One notification is sent per tutor per daily run, not one per student. It reads
+  like “3 reminders ready — ₹4,500 pending”.
+- iPhone/iPad needs iOS 16.4+ and the app added to the Home Screen. In Safari
+  without installing, push is not available; the in-app badge is used instead.
+- Dead subscriptions (404/410) are deleted automatically on the next send.
+- Reminder emails/WhatsApp messages still go out from the Reminders screen — push
+  is only a nudge to open the app.
+
+The daily reminder job runs from the cron trigger in `backend/wrangler.json`
+(`30 3 * * *` UTC = 9:00 AM IST). To change the time, edit that line and redeploy.
+
+---
+
+## Step 4: Deploy Backend (Cloudflare Workers)
 ```bash
 cd backend
 wrangler deploy

@@ -2,11 +2,13 @@ import { useState, useRef } from 'react';
 import { X, Upload, FileJson, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useAuth } from '@clerk/clerk-react';
 import { API_URL } from '../lib/api';
+import type { PlanInfo } from '../types';
 
 interface BulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  onPlanLimit?: (plan: PlanInfo, adding: number) => void;
 }
 
 const SAMPLE = `[
@@ -32,7 +34,7 @@ const SAMPLE = `[
   }
 ]`;
 
-export default function BulkImportModal({ isOpen, onClose, onSuccess }: BulkImportModalProps) {
+export default function BulkImportModal({ isOpen, onClose, onSuccess, onPlanLimit }: BulkImportModalProps) {
   const { getToken } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
@@ -91,6 +93,9 @@ export default function BulkImportModal({ isOpen, onClose, onSuccess }: BulkImpo
       if (res.ok) {
         setResult(data);
         onSuccess();
+      } else if (res.status === 403 && (data.code === 'plan_limit' || data.error === 'plan_limit')) {
+        onPlanLimit?.(data.plan, Number(data.adding || 0));
+        setError(data.message || 'Your plan limit has been reached.');
       } else {
         setError(data.error || 'Import failed.');
       }

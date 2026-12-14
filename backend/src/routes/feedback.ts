@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getAuth } from '@hono/clerk-auth'
-import { isAdmin } from '../lib/admin'
+import { adminEmail, isAdmin } from '../lib/admin'
 
 type Bindings = {
   DB: any
@@ -44,6 +44,22 @@ feedback.post('/', async (c) => {
   return c.json({ id, message: 'Thank you for the feedback!' })
 })
 
+feedback.get('/mine', async (c) => {
+  const auth = getAuth(c)
+  if (!auth?.userId) return c.json({ error: 'Unauthorized' }, 401)
+  const orgId = auth.orgId || auth.userId
+
+  const result = await c.env.DB.prepare(
+    `SELECT id, category, message, page_path, status, admin_reply, replied_at, created_at
+     FROM feedback
+     WHERE org_id = ? OR user_id = ?
+     ORDER BY created_at DESC
+     LIMIT 50`,
+  ).bind(orgId, auth.userId).all()
+
+  return c.json(result.results)
+})
+
 feedback.get('/', async (c) => {
   if (!(await isAdmin(c))) return c.json({ error: 'Admin access required' }, 403)
 
@@ -66,17 +82,39 @@ feedback.patch('/:id', async (c) => {
 
   const id = c.req.param('id')
   const body = await c.req.json().catch(() => ({}))
-  const status = String(body.status || '').trim()
-  if (!['new', 'reviewing', 'resolved'].includes(status)) {
+  const status = body.status !== undefined ? String(body.status).trim() : ''
+  const reply = body.admin_reply !== undefined ? String(body.admin_reply || '').trim() : null
+
+  if (status && !['new', 'reviewing', 'resolved'].includes(status)) {
     return c.json({ error: 'Status must be new, reviewing or resolved' }, 400)
+  }
+  if (reply !== null && reply.length > 2000) {
+    return c.json({ error: 'The reply is too long (max 2000 characters).' }, 400)
+  }
+  if (!status && reply === null) {
+    return c.json({ error: 'Send a status or a reply.' }, 400)
+  }
+
+  const updates: string[] = ['updated_at = CURRENT_TIMESTAMP']
+  const binds: unknown[] = []
+  if (status) {
+    updates.push('status = ?')
+    binds.push(status)
+  }
+  if (reply !== null) {
+    updates.push('admin_reply = ?', 'replied_at = CURRENT_TIMESTAMP', 'replied_by = ?')
+    binds.push(reply || null, (await adminEmail(c)) || null)
+    if (!status) {
+      updates.push("status = 'resolved'")
+    }
   }
 
   const result = await c.env.DB.prepare(
-    `UPDATE feedback SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-  ).bind(status, id).run()
+    `UPDATE feedback SET ${updates.join(', ')} WHERE id = ?`,
+  ).bind(...binds, id).run()
 
   if (result.meta.changes === 0) return c.json({ error: 'Feedback not found' }, 404)
-  return c.json({ message: 'Feedback updated' })
+  return c.json({ message: reply !== null ? 'Reply sent' : 'Feedback updated' })
 })
 
 export default feedback

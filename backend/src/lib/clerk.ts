@@ -113,6 +113,20 @@ export async function getClerkUser(env: ClerkEnv, userId: string): Promise<Clerk
   return value
 }
 
+/** Permanently delete a Clerk user (used by account deletion). */
+export async function deleteClerkUser(env: ClerkEnv, userId: string): Promise<boolean> {
+  const client = clientFor(env)
+  if (!client || !userId) return false
+  try {
+    await client.users.deleteUser(userId)
+    userCache.delete(`${String(env.CLERK_SECRET_KEY || '')}:${userId}`)
+    return true
+  } catch (error) {
+    console.error('Clerk user deletion failed', error)
+    return false
+  }
+}
+
 export async function listClerkUsers(
   env: ClerkEnv,
   options: { limit?: number; offset?: number; query?: string } = {},

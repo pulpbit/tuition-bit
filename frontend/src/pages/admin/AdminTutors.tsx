@@ -14,6 +14,15 @@ const TYPE_BADGE: Record<string, { label: string; className: string }> = {
   unknown: { label: 'Workspace', className: 'border-amber-200 bg-amber-50 text-amber-700' },
 };
 
+function planBadge(plan: string | null, status?: string) {
+  const key = status === 'active' ? plan || 'free' : status === 'expired' ? 'expired' : 'free';
+  if (key === 'expired') return { label: 'Expired', className: 'border-rose-200 bg-rose-50 text-rose-700' };
+  if (key === 'free') return { label: 'Free', className: 'border-ink-200 bg-ink-50 text-ink-600' };
+  if (key === 'starter') return { label: 'Starter', className: 'border-sky-200 bg-sky-50 text-sky-700' };
+  if (key === 'growth') return { label: 'Growth', className: 'border-brand-200 bg-brand-50 text-brand-700' };
+  return { label: key === 'custom' ? 'Custom' : 'Pro', className: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+}
+
 export default function AdminTutors() {
   const { getToken } = useAuth();
   const navigate = useNavigate();
@@ -142,17 +151,22 @@ export default function AdminTutors() {
                 <thead className="table-head">
                   <tr>
                     <th>Teacher</th>
-                    <th>Type</th>
+                    <th>Plan</th>
                     <th className="text-right">Students</th>
                     <th className="text-right">Collected</th>
                     <th>Last payment</th>
-                    <th>Joined</th>
                     <th aria-label="Open" />
                   </tr>
                 </thead>
                 <tbody>
                   {data?.tutors.map((tutor) => {
                     const badge = TYPE_BADGE[tutor.type] || TYPE_BADGE.unknown;
+                    const plan = planBadge(tutor.plan, tutor.planStatus);
+                    const children = tutor.counts.children ?? tutor.counts.students;
+                    const limit = tutor.planLimit ?? 0;
+                    const planExpires = tutor.planStatus === 'active' && tutor.planExpiresAt
+                      ? formatDate(tutor.planExpiresAt)
+                      : null;
                     return (
                       <tr
                         key={tutor.id}
@@ -179,11 +193,20 @@ export default function AdminTutors() {
                           </div>
                         </td>
                         <td className="px-5 py-3.5">
-                          <span className={`badge ${badge.className}`}>{badge.label}</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`badge ${plan.className}`}>{plan.label}</span>
+                            <span className={`badge ${badge.className}`}>{badge.label}</span>
+                          </div>
+                          {planExpires && (
+                            <span className="mt-1 block text-[11px] text-ink-400">till {planExpires}</span>
+                          )}
                         </td>
                         <td className="px-5 py-3.5 text-right text-sm text-ink-700 tabular">
-                          {tutor.counts.students}
-                          <span className="ml-1 text-xs text-ink-400">({tutor.counts.activeStudents} active)</span>
+                          <span className="font-semibold">{children}</span>
+                          {limit > 0 && <span className="text-xs text-ink-400"> / {limit}</span>}
+                          <span className="ml-1 block text-xs text-ink-400">
+                            {tutor.counts.students} account{tutor.counts.students === 1 ? '' : 's'}
+                          </span>
                         </td>
                         <td className="px-5 py-3.5 text-right text-sm font-semibold text-ink-900 tabular">
                           {inrCompact(tutor.counts.collected)}
@@ -191,9 +214,6 @@ export default function AdminTutors() {
                         </td>
                         <td className="px-5 py-3.5 text-sm text-ink-600">
                           {tutor.lastPaymentAt ? formatDate(tutor.lastPaymentAt) : '—'}
-                        </td>
-                        <td className="px-5 py-3.5 text-sm text-ink-600">
-                          {tutor.createdAt ? formatDate(tutor.createdAt) : '—'}
                         </td>
                         <td className="px-5 py-3.5 text-right text-ink-400">
                           <ChevronRight className="ml-auto h-4 w-4" />

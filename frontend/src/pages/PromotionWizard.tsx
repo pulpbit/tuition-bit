@@ -4,6 +4,9 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, GraduationCap, Loader2, CheckCircle2, ArrowRight, Users, AlertTriangle } from 'lucide-react';
 import { API_URL } from '../lib/api';
 import { inr } from '../lib/format';
+import { isPlanLimitError } from '../lib/plan';
+import PlanLimitDialog from '../components/PlanLimitDialog';
+import type { PlanInfo } from '../types';
 
 interface PreviewMember {
   id: string;
@@ -43,6 +46,7 @@ export default function PromotionWizard() {
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any | null>(null);
+  const [planBlock, setPlanBlock] = useState<{ plan: PlanInfo; adding: number } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,7 +155,12 @@ export default function PromotionWizard() {
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not apply the promotion.');
+      if (!res.ok) {
+        if (isPlanLimitError(data)) {
+          setPlanBlock({ plan: data.plan, adding: Number(data.adding || 1) });
+        }
+        throw new Error(data.error || 'Could not apply the promotion.');
+      }
       setResult(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -338,6 +347,13 @@ export default function PromotionWizard() {
           {applying ? 'Applying...' : 'Apply promotion'}
         </button>
       </div>
+
+      <PlanLimitDialog
+        open={planBlock !== null}
+        onClose={() => setPlanBlock(null)}
+        plan={planBlock?.plan ?? null}
+        adding={planBlock?.adding ?? 1}
+      />
     </div>
   );
 }

@@ -11,7 +11,10 @@
       "migrations_dir": "migrations"
     }
   ],
+  "vars": {
+    "VAPID_SUBJECT": "mailto:abdulsayed56@gmail.com"
+  },
   "triggers": {
-    "crons": ["0 9 * * *"]
+    "crons": ["30 3 * * *"]
   }
 }

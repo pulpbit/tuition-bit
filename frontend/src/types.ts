@@ -206,8 +206,73 @@ export interface FeedbackItem {
   message: string;
   page_path?: string | null;
   status: 'new' | 'reviewing' | 'resolved';
+  admin_reply?: string | null;
+  replied_at?: string | null;
   created_at: string;
   updated_at?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Plans, settings and notifications                                   */
+/* ------------------------------------------------------------------ */
+
+export type PlanKey = 'free' | 'starter' | 'growth' | 'pro' | 'custom';
+export type PlanStatus = 'free' | 'active' | 'expired' | 'cancelled';
+
+export interface PlanCatalogEntry {
+  key: Exclude<PlanKey, 'custom'>;
+  label: string;
+  price: number;
+  limit: number;
+  blurb: string;
+}
+
+export interface PlanInfo {
+  plan: string;
+  label: string;
+  price: number;
+  status: PlanStatus;
+  limit: number;
+  used: number;
+  accounts: number;
+  remaining: number;
+  overLimit: boolean;
+  startedAt: string | null;
+  expiresAt: string | null;
+  daysLeft: number | null;
+  note: string | null;
+}
+
+export interface AccountSettings {
+  plan: PlanInfo;
+  catalog: PlanCatalogEntry[];
+  display_name: string;
+  directory_name: string;
+  reminder_delay_days: number;
+  reminder_template: string | null;
+  default_template: string;
+  using_default_template: boolean;
+  notify_push: boolean;
+  onboarding_completed_at: string | null;
+}
+
+export interface PlanEvent {
+  id: string;
+  action: string;
+  from_plan: string | null;
+  to_plan: string | null;
+  student_limit: number | null;
+  expires_at: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface PushStatus {
+  configured: boolean;
+  subscribed: boolean;
+  devices: number;
+  enabled: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,6 +281,7 @@ export interface FeedbackItem {
 
 export interface AdminTutorCounts {
   students: number;
+  children?: number;
   activeStudents: number;
   onLeaveStudents: number;
   leftStudents: number;
@@ -237,6 +303,11 @@ export interface AdminTutor {
   lastPaymentAt: string | null;
   lastActivityAt: string | null;
   plan: string | null;
+  planStatus?: PlanStatus;
+  planLimit?: number;
+  planExpiresAt?: string | null;
+  planPrice?: number;
+  planNote?: string | null;
   billingEngine: string | null;
   hasData: boolean;
   counts: AdminTutorCounts;
@@ -256,9 +327,16 @@ export interface AdminOverview {
     withData: number;
     newThisMonth: number;
     organizations: number;
+    paid?: number;
+    free?: number;
+    expired?: number;
+    expiringSoon?: number;
+    mrr?: number;
+    plans?: Record<string, number>;
   };
   students: {
     total: number;
+    children?: number;
     active: number;
     onLeave: number;
     left: number;
@@ -315,7 +393,10 @@ export interface AdminTutorFeedback {
 }
 
 export interface AdminTutorDetail {
-  tutor: AdminTutor;
+  tutor: AdminTutor & { counts: AdminTutorCounts & { outstanding?: number } };
+  plan?: PlanInfo;
+  plan_catalog?: PlanCatalogEntry[];
+  plan_events?: PlanEvent[];
   members: AdminTutorMember[];
   students: AdminTutorStudent[];
   payments: AdminTutorPayment[];
