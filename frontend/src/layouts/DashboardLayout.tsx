@@ -136,6 +136,12 @@ export default function DashboardLayout() {
     };
   }, [getToken, location.pathname, isAdmin, adminLoading]);
 
+  // Safety net: any navigation closes the mobile drawer, even if it was
+  // triggered by something other than a drawer link.
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
+
   const primaryItems = isAdmin ? adminNavItems : navItems;
   const allItems = isAdmin ? adminNavItems : [...navItems, ...tutorMoreItems];
   const active = [...allItems]
@@ -149,10 +155,16 @@ export default function DashboardLayout() {
         : 'text-ink-300 hover:bg-white/5 hover:text-white'
     }`;
 
-  const renderLink = (item: NavItem) => {
+  const renderLink = (item: NavItem, onNavigate?: () => void) => {
     const Icon = item.icon;
     return (
-      <NavLink key={item.path} to={item.path} end={item.path === '/admin'} className={navLinkClass}>
+      <NavLink
+        key={item.path}
+        to={item.path}
+        end={item.path === '/admin'}
+        className={navLinkClass}
+        onClick={onNavigate}
+      >
         {({ isActive }) => (
           <>
             {isActive && (
@@ -171,19 +183,19 @@ export default function DashboardLayout() {
     );
   };
 
-  const navBody = (
+  const navBody = (onNavigate?: () => void) => (
     <>
       <p className="px-3 pb-3 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">
         {isAdmin ? 'Platform' : 'Menu'}
       </p>
-      {primaryItems.map(renderLink)}
+      {primaryItems.map((item) => renderLink(item, onNavigate))}
 
       {isTutor && (
         <>
           <p className="px-3 pt-5 pb-3 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">
             Account
           </p>
-          {tutorMoreItems.map(renderLink)}
+          {tutorMoreItems.map((item) => renderLink(item, onNavigate))}
         </>
       )}
     </>
@@ -199,7 +211,7 @@ export default function DashboardLayout() {
           </div>
 
           <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-6">
-            {navBody}
+            {navBody()}
           </nav>
 
           {isTutor && (
@@ -241,7 +253,7 @@ export default function DashboardLayout() {
             </button>
           </div>
           <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-6">
-            {navBody}
+            {navBody(() => setSidebarOpen(false))}
           </nav>
           {isTutor && (
             <div className="px-4 pb-4">
