@@ -14,6 +14,18 @@ const TYPE_BADGE: Record<string, { label: string; className: string }> = {
   unknown: { label: 'Workspace', className: 'border-amber-200 bg-amber-50 text-amber-700' },
 };
 
+const PLAN_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'All plans' },
+  { value: 'paid', label: 'Any paid plan' },
+  { value: 'pro', label: 'Pro' },
+  { value: 'growth', label: 'Growth' },
+  { value: 'starter', label: 'Starter' },
+  { value: 'custom', label: 'Custom' },
+  { value: 'free', label: 'Free' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'expiring', label: 'Expiring in 7 days' },
+];
+
 function planBadge(plan: string | null, status?: string) {
   const key = status === 'active' ? plan || 'free' : status === 'expired' ? 'expired' : 'free';
   if (key === 'expired') return { label: 'Expired', className: 'border-rose-200 bg-rose-50 text-rose-700' };
@@ -30,6 +42,7 @@ export default function AdminTutors() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [planFilter, setPlanFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,6 +53,7 @@ export default function AdminTutors() {
       const token = await getToken();
       const params = new URLSearchParams({ page: String(page), limit: '20' });
       if (appliedQuery.trim()) params.set('q', appliedQuery.trim());
+      if (planFilter !== 'all') params.set('plan', planFilter);
       const response = await fetch(`${API_URL}/api/admin/tutors?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -50,7 +64,7 @@ export default function AdminTutors() {
     } finally {
       setLoading(false);
     }
-  }, [appliedQuery, getToken, page]);
+  }, [appliedQuery, getToken, page, planFilter]);
 
   useEffect(() => {
     load();
@@ -68,6 +82,13 @@ export default function AdminTutors() {
     setPage(1);
   };
 
+  const clearFilters = () => {
+    setSearch('');
+    setAppliedQuery('');
+    setPlanFilter('all');
+    setPage(1);
+  };
+
   const currentPage = data?.page ?? page;
   const totalPages = data?.totalPages ?? 1;
 
@@ -81,8 +102,23 @@ export default function AdminTutors() {
           </p>
         </div>
 
-        <form onSubmit={submitSearch} className="flex w-full gap-2 sm:w-auto">
-          <div className="relative flex-1 sm:w-72">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+          <select
+            value={planFilter}
+            onChange={(event) => {
+              setPlanFilter(event.target.value);
+              setPage(1);
+            }}
+            className="input sm:w-44"
+            aria-label="Filter teachers by plan"
+          >
+            {PLAN_FILTERS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+
+          <form onSubmit={submitSearch} className="flex flex-1 gap-2">
+            <div className="relative flex-1 sm:w-72">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-400" />
             <input
               value={search}
@@ -101,9 +137,10 @@ export default function AdminTutors() {
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
-          </div>
-          <button type="submit" className="btn btn-primary">Search</button>
-        </form>
+            </div>
+            <button type="submit" className="btn btn-primary">Search</button>
+          </form>
+        </div>
       </div>
 
       {error ? (
@@ -141,7 +178,9 @@ export default function AdminTutors() {
               {appliedQuery ? 'Try a different search term.' : 'Tutor workspaces will appear here as people sign in.'}
             </p>
           </div>
-          {appliedQuery && <button onClick={clearSearch} className="btn btn-secondary">Clear search</button>}
+          {(appliedQuery !== '' || planFilter !== 'all') && (
+            <button onClick={clearFilters} className="btn btn-secondary">Clear filters</button>
+          )}
         </div>
       ) : (
         <>

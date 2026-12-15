@@ -7,7 +7,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../../lib/api';
 import { formatDate, inr, inrCompact } from '../../lib/format';
-import type { AdminOverview as AdminOverviewData, AdminTutorList } from '../../types';
+import type { AdminOverview as AdminOverviewData, AdminPlanHistory, AdminTutorList } from '../../types';
 
 const StatCard = ({
   label, value, sub, icon: Icon, tone,
@@ -39,10 +39,18 @@ const StatCard = ({
   );
 };
 
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function monthLabel(month: string) {
+  const index = Number(month.split('-')[1] || 0);
+  return MONTH_SHORT[index - 1] || month;
+}
+
 export default function AdminOverview() {
   const { getToken } = useAuth();
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [recent, setRecent] = useState<AdminTutorList | null>(null);
+  const [history, setHistory] = useState<AdminPlanHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,13 +60,15 @@ export default function AdminOverview() {
     try {
       const token = await getToken();
       const headers = { Authorization: `Bearer ${token}` };
-      const [overviewRes, recentRes] = await Promise.all([
+      const [overviewRes, recentRes, historyRes] = await Promise.all([
         fetch(`${API_URL}/api/admin/overview`, { headers }),
         fetch(`${API_URL}/api/admin/tutors?limit=5`, { headers }),
+        fetch(`${API_URL}/api/admin/plans/history?months=6`, { headers }),
       ]);
       if (!overviewRes.ok) throw new Error('Could not load platform stats.');
       setOverview(await overviewRes.json());
       if (recentRes.ok) setRecent(await recentRes.json());
+      if (historyRes.ok) setHistory(await historyRes.json());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -97,6 +107,8 @@ export default function AdminOverview() {
       </div>
     );
   }
+
+  const peakMrr = Math.max(...(history?.months.map((month) => month.mrr) ?? [0]), 1);
 
   return (
     <div className="page">
@@ -197,6 +209,69 @@ export default function AdminOverview() {
                 </span>
               </Link>
             ))}
+          </div>
+        </section>
+      )}
+
+      {history && (
+        <section className="card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-ink-900">Revenue</h3>
+              <p className="text-xs text-ink-500">Recurring revenue at the end of each month.</p>
+            </div>
+            <span className="badge border-emerald-200 bg-emerald-50 text-emerald-700">
+              {inr(history.months[history.months.length - 1]?.mrr ?? 0)} this month
+            </span>
+          </div>
+
+          <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1fr)_260px]">
+            <div className="flex items-end gap-2 sm:gap-3">
+              {history.months.map((month) => {
+                const height = month.mrr > 0 ? Math.max(8, Math.round((month.mrr / peakMrr) * 100)) : 3;
+                return (
+                  <div key={month.month} className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
+                    <span className="text-[10px] font-semibold text-ink-500 tabular">
+                      {month.mrr > 0 ? inrCompact(month.mrr) : ''}
+                    </span>
+                    <div className="flex h-28 w-full items-end">
+                      <div
+                        className={`w-full rounded-t-md ${month.mrr > 0 ? 'bg-brand-500' : 'bg-ink-200'}`}
+                        style={{ height: `${height}%` }}
+                        title={`${month.month}: ${inr(month.mrr)} · ${month.paid} paid`}
+                      />
+                    </div>
+                    <span className="text-[11px] text-ink-400">{monthLabel(month.month)}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold tracking-wide text-ink-500 uppercase">Recent changes</p>
+              <div className="mt-2 space-y-1">
+                {history.recent.length === 0 ? (
+                  <p className="text-sm text-ink-500">No plan changes yet.</p>
+                ) : (
+                  history.recent.slice(0, 5).map((event) => (
+                    <Link
+                      key={event.id}
+                      to={`/admin/tutors/${encodeURIComponent(event.tutorId)}`}
+                      className="block rounded-lg px-2 py-1.5 hover:bg-ink-50"
+                    >
+                      <span className="block truncate text-xs font-semibold text-ink-900">
+                        {event.tutorName}
+                      </span>
+                      <span className="block truncate text-[11px] text-ink-500">
+                        {event.action}
+                        {event.toPlan ? ` → ${event.toPlan}` : ''}
+                        {event.expiresAt ? ` · till ${formatDate(event.expiresAt)}` : ''}
+                      </span>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
         </section>
       )}

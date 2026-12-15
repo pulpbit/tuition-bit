@@ -321,6 +321,21 @@ export interface AdminTutorList {
   tutors: AdminTutor[];
 }
 
+export interface AdminPlanHistory {
+  months: Array<{ month: string; mrr: number; paid: number }>;
+  recent: Array<{
+    id: string;
+    tutorId: string;
+    tutorName: string;
+    action: string;
+    fromPlan: string | null;
+    toPlan: string | null;
+    expiresAt: string | null;
+    createdAt: string | null;
+  }>;
+  catalog: Array<{ key: string; label: string; price: number; limit: number }>;
+}
+
 export interface AdminOverview {
   tutors: {
     total: number;

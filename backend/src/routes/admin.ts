@@ -574,6 +574,21 @@ admin.get('/tutors', async (c) => {
       .some((value) => String(value || '').toLowerCase().includes(query)))
   }
 
+  const planFilter = String(c.req.query('plan') || '').trim().toLowerCase()
+  if (planFilter && planFilter !== 'all') {
+    const soon = daysFromNow(7)
+    rows = rows.filter((row) => {
+      const expiresAt = row.planExpiresAt ? String(row.planExpiresAt).slice(0, 10) : null
+      if (planFilter === 'paid') return row.planStatus === 'active'
+      if (planFilter === 'free') return row.planStatus === 'free'
+      if (planFilter === 'expired') return row.planStatus === 'expired'
+      if (planFilter === 'expiring') {
+        return row.planStatus === 'active' && Boolean(expiresAt) && String(expiresAt) <= soon
+      }
+      return row.planStatus === 'active' && row.plan === planFilter
+    })
+  }
+
   rows.sort((a, b) => {
     const aTime = timestamp(a.lastActivityAt)
     const bTime = timestamp(b.lastActivityAt)
@@ -816,6 +831,127 @@ admin.patch('/tutors/:tutorId/plan', async (c) => {
     plan: after,
     catalog: PLAN_CATALOG,
   })
+})
+
+function shiftMonth(month: string, delta: number): string {
+  const [year, monthIndex] = month.split('-').map(Number)
+  const date = new Date(Date.UTC(year, monthIndex - 1 + delta, 1))
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+function monthEndOf(month: string): string {
+  const [year, monthIndex] = month.split('-').map(Number)
+  return new Date(Date.UTC(year, monthIndex, 0)).toISOString().slice(0, 10)
+}
+
+/**
+ * Monthly recurring revenue replayed from `plan_events`.
+ *
+ * Each tutor's events are folded into a timeline; the last event on or before a
+ * month's final day decides that month's contribution. Tutors whose settings
+ * predate `plan_events` are seeded from `tutor_settings` so history is not
+ * blank for them.
+ */
+admin.get('/plans/history', async (c) => {
+  const db = c.env.DB
+  const monthsBack = clampInt(c.req.query('months'), 1, 24, 6)
+
+  const [eventResult, settingsResult, directory] = await Promise.all([
+    db.prepare(
+      `SELECT id, tutor_id, action, from_plan, to_plan, student_limit, expires_at, note, created_at
+       FROM plan_events ORDER BY created_at ASC`,
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT tutor_id, plan_type, plan_status, plan_expires_at, plan_started_at, plan_updated_at
+       FROM tutor_settings`,
+    ).all().catch(() => ({ results: [] })),
+    loadDirectory(db).catch(() => []),
+  ])
+
+  const names = new Map<string, string>()
+  for (const row of directory as any[]) {
+    if (row.tutor_id) names.set(String(row.tutor_id), row.name || 'Unnamed tutor')
+  }
+
+  interface TimelineEntry {
+    plan: string
+    expiresAt: string | null
+    at: string
+  }
+  const timelines = new Map<string, TimelineEntry[]>()
+  const push = (tutorId: string, entry: TimelineEntry) => {
+    if (!tutorId) return
+    const list = timelines.get(tutorId) || []
+    list.push(entry)
+    timelines.set(tutorId, list)
+  }
+
+  const withEvents = new Set<string>()
+  for (const row of (eventResult.results || []) as any[]) {
+    const tutorId = String(row.tutor_id || '')
+    if (!tutorId) continue
+    withEvents.add(tutorId)
+    push(tutorId, {
+      plan: String(row.to_plan || 'free'),
+      expiresAt: row.expires_at ? String(row.expires_at).slice(0, 10) : null,
+      at: String(row.created_at || ''),
+    })
+  }
+
+  for (const row of (settingsResult.results || []) as any[]) {
+    const tutorId = String(row.tutor_id || '')
+    if (!tutorId || withEvents.has(tutorId)) continue
+    push(tutorId, {
+      plan: String(row.plan_status === 'active' ? row.plan_type || 'free' : 'free'),
+      expiresAt: row.plan_expires_at ? String(row.plan_expires_at).slice(0, 10) : null,
+      at: String(row.plan_started_at || row.plan_updated_at || ''),
+    })
+  }
+
+  const current = monthKey()
+  const months: Array<{ month: string; mrr: number; paid: number }> = []
+
+  for (let offset = monthsBack - 1; offset >= 0; offset--) {
+    const month = shiftMonth(current, -offset)
+    const end = monthEndOf(month)
+    let mrr = 0
+    let paid = 0
+
+    for (const timeline of timelines.values()) {
+      const sorted = timeline.slice().sort((a, b) => (a.at || '').localeCompare(b.at || ''))
+      let effective: TimelineEntry | null = null
+      for (const entry of sorted) {
+        const day = entry.at.slice(0, 10)
+        if (!day || day <= end) effective = entry
+      }
+      if (!effective) continue
+      if (effective.plan === 'free') continue
+      if (effective.expiresAt && effective.expiresAt < end) continue
+      const price = planPrice(effective.plan, 0)
+      if (price <= 0) continue
+      mrr += price
+      paid++
+    }
+
+    months.push({ month, mrr, paid })
+  }
+
+  const recent = ((eventResult.results || []) as any[])
+    .slice()
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    .slice(0, 8)
+    .map((row) => ({
+      id: String(row.id),
+      tutorId: String(row.tutor_id),
+      tutorName: names.get(String(row.tutor_id)) || `Workspace ${String(row.tutor_id).slice(0, 10)}`,
+      action: String(row.action || ''),
+      fromPlan: row.from_plan ? String(row.from_plan) : null,
+      toPlan: row.to_plan ? String(row.to_plan) : null,
+      expiresAt: row.expires_at ? String(row.expires_at).slice(0, 10) : null,
+      createdAt: row.created_at || null,
+    }))
+
+  return c.json({ months, recent, catalog: PLAN_CATALOG })
 })
 
 export default admin

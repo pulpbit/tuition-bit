@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { getAuth } from '@hono/clerk-auth'
 import { adminEmail, isAdmin } from '../lib/admin'
+import { sendPushToTutor } from '../lib/push'
 
 type Bindings = {
   DB: any
@@ -8,6 +9,9 @@ type Bindings = {
   CLERK_SECRET_KEY: string
   ADMIN_USER_IDS?: string
   ADMIN_EMAILS?: string
+  VAPID_PUBLIC_KEY?: string
+  VAPID_PRIVATE_KEY?: string
+  VAPID_SUBJECT?: string
 }
 
 const feedback = new Hono<{ Bindings: Bindings }>()
@@ -114,6 +118,35 @@ feedback.patch('/:id', async (c) => {
   ).bind(...binds, id).run()
 
   if (result.meta.changes === 0) return c.json({ error: 'Feedback not found' }, 404)
+
+  // Tell the tutor their feedback was answered. Respects the notify_push
+  // setting because sendPushToTutor is not forced here.
+  if (reply !== null && reply.trim().length > 0) {
+    const target = await c.env.DB.prepare(
+      'SELECT org_id, user_id FROM feedback WHERE id = ?',
+    ).bind(id).first().catch(() => null)
+    const tutorId = (target as any)?.org_id || (target as any)?.user_id
+    if (tutorId) {
+      const snippet = reply.length > 120 ? `${reply.slice(0, 117)}…` : reply
+      try {
+        c.executionCtx.waitUntil(
+          sendPushToTutor(
+            c.env,
+            String(tutorId),
+            {
+              title: 'Tuition Bit replied to your feedback',
+              body: snippet,
+              url: '/dashboard',
+              tag: 'tuition-bit-feedback',
+            },
+          ).catch(() => {}),
+        )
+      } catch {
+        // Notifications are best-effort; the reply is already saved.
+      }
+    }
+  }
+
   return c.json({ message: reply !== null ? 'Reply sent' : 'Feedback updated' })
 })
 
