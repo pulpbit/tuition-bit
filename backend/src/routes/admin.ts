@@ -393,6 +393,16 @@ function summarizePlans(workspaces: any[]) {
   let mrr = 0
   let expiringSoon = 0
   const soon = daysFromNow(7)
+  const today = todayIST()
+  const expiring: Array<{
+    id: string
+    name: string
+    email: string | null
+    plan: string
+    planLimit: number
+    expiresAt: string
+    daysLeft: number
+  }> = []
 
   for (const workspace of workspaces) {
     const status = String(workspace.planStatus || 'free')
@@ -409,10 +419,25 @@ function summarizePlans(workspaces: any[]) {
     mrr += Number(workspace.planPrice || 0)
     distribution[plan] = (distribution[plan] || 0) + 1
     const expiresAt = workspace.planExpiresAt ? String(workspace.planExpiresAt).slice(0, 10) : null
-    if (expiresAt && expiresAt <= soon) expiringSoon++
+    if (expiresAt && expiresAt <= soon) {
+      expiringSoon++
+      expiring.push({
+        id: String(workspace.id),
+        name: String(workspace.name || 'Unnamed tutor'),
+        email: workspace.email ? String(workspace.email) : null,
+        plan,
+        planLimit: Number(workspace.planLimit || 0),
+        expiresAt,
+        daysLeft: Math.round(
+          (Date.parse(`${expiresAt}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
+        ),
+      })
+    }
   }
 
-  return { active, free, expired, mrr, expiringSoon, distribution }
+  expiring.sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))
+
+  return { active, free, expired, mrr, expiringSoon, distribution, expiring }
 }
 
 // Access lookup lives before the guard so the UI can ask without a 403.
@@ -475,7 +500,10 @@ admin.get('/overview', async (c) => {
     buildWorkspaces(c),
   ])
 
-  const planSummary = summarizePlans(workspaces)
+  const planAggregates = await loadAggregates(db, month)
+  const planSummary = summarizePlans(
+    workspaces.map((workspace) => serializeTutor(workspace, planAggregates.get(workspace.id))),
+  )
   const organizations = workspaces.filter((workspace) => workspace.type === 'org').length
 
   return c.json({
@@ -490,6 +518,7 @@ admin.get('/overview', async (c) => {
       expiringSoon: planSummary.expiringSoon,
       mrr: planSummary.mrr,
       plans: planSummary.distribution,
+      expiring: planSummary.expiring,
     },
     students: {
       total: studentTotal,

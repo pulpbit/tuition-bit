@@ -165,6 +165,42 @@ export default function AdminOverview() {
         </div>
       </section>
 
+      {(overview.tutors.expiring ?? []).length > 0 && (
+        <section className="card border-amber-200 bg-amber-50/40 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-ink-900">Renewals due this week</h3>
+              <p className="text-xs text-ink-500">Message them on WhatsApp, then extend the plan.</p>
+            </div>
+            <Link to="/admin/tutors" className="btn btn-ghost btn-sm">
+              All teachers <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          <div className="mt-4 space-y-1">
+            {(overview.tutors.expiring ?? []).map((tutor) => (
+              <Link
+                key={tutor.id}
+                to={`/admin/tutors/${encodeURIComponent(tutor.id)}`}
+                className="flex flex-wrap items-center gap-3 rounded-xl bg-white/70 px-3 py-2.5 transition-colors hover:bg-white"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-semibold text-ink-900">{tutor.name}</span>
+                  <span className="block truncate text-xs text-ink-500">
+                    {tutor.email || 'No email on file'} · {tutor.plan} · up to {tutor.planLimit}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block text-sm font-semibold text-amber-700 tabular">
+                    {tutor.daysLeft <= 0 ? 'Expires today' : `${tutor.daysLeft} day${tutor.daysLeft === 1 ? '' : 's'} left`}
+                  </span>
+                  <span className="block text-[11px] text-ink-400">{formatDate(tutor.expiresAt)}</span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="card p-5">
           <div className="flex items-center justify-between gap-3">

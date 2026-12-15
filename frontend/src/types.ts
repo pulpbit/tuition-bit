@@ -333,6 +333,15 @@ export interface AdminOverview {
     expiringSoon?: number;
     mrr?: number;
     plans?: Record<string, number>;
+    expiring?: Array<{
+      id: string;
+      name: string;
+      email: string | null;
+      plan: string;
+      planLimit: number;
+      expiresAt: string;
+      daysLeft: number;
+    }>;
   };
   students: {
     total: number;
