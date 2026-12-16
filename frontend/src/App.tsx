@@ -1,5 +1,6 @@
+import type { ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { SignedIn, SignedOut } from '@clerk/clerk-react';
+import { useAuth } from '@clerk/clerk-react';
 import DashboardLayout from './layouts/DashboardLayout';
 import Dashboard from './pages/Dashboard';
 import StudentsList from './pages/StudentsList';
@@ -12,18 +13,23 @@ import SetupReview from './pages/SetupReview';
 import Settings from './pages/Settings';
 import FeedbackInbox from './pages/FeedbackInbox';
 import LandingPage from './pages/Landing';
+import AuthPage from './pages/AuthPage';
+import { PrivacyPage, TermsPage } from './pages/Legal';
 import AdminOverview from './pages/admin/AdminOverview';
 import AdminTutors from './pages/admin/AdminTutors';
 import AdminTutorDetail from './pages/admin/AdminTutorDetail';
 import RequireAdmin from './components/RequireAdmin';
 import TutorOnly from './components/TutorOnly';
-import { AdminAccessProvider, useAdminAccess } from './lib/admin';
+import { AdminAccessProvider } from './lib/admin';
 
-/** Signed-in entry point: admins belong in the panel, tutors on their dashboard. */
-function HomeRedirect() {
-  const { isAdmin, loading } = useAdminAccess();
+/**
+ * Every app route needs a session. Signed-out visitors are sent to the
+ * dedicated Clerk sign-in screen instead of seeing a blank layout.
+ */
+function RequireSignedIn({ children }: { children: ReactNode }) {
+  const { isLoaded, isSignedIn } = useAuth();
 
-  if (loading) {
+  if (!isLoaded) {
     return (
       <div className="grid min-h-screen place-items-center bg-ink-100">
         <div className="card h-32 w-full max-w-md" />
@@ -31,36 +37,30 @@ function HomeRedirect() {
     );
   }
 
-  return <Navigate to={isAdmin ? '/admin' : '/dashboard'} replace />;
+  if (!isSignedIn) return <Navigate to="/sign-in" replace />;
+
+  return <>{children}</>;
 }
 
 function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route
-          path="/"
-          element={
-            <>
-              <SignedOut>
-                <LandingPage />
-              </SignedOut>
-              <SignedIn>
-                <AdminAccessProvider>
-                  <HomeRedirect />
-                </AdminAccessProvider>
-              </SignedIn>
-            </>
-          }
-        />
+        {/* Public marketing + legal pages: always visible, even when signed in. */}
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/sign-in/*" element={<AuthPage mode="sign-in" />} />
+        <Route path="/sign-up/*" element={<AuthPage mode="sign-up" />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
 
+        {/* App shell: signed in only. */}
         <Route
           element={
-            <SignedIn>
+            <RequireSignedIn>
               <AdminAccessProvider>
                 <DashboardLayout />
               </AdminAccessProvider>
-            </SignedIn>
+            </RequireSignedIn>
           }
         >
           <Route path="/dashboard" element={<TutorOnly><Dashboard /></TutorOnly>} />
@@ -79,6 +79,9 @@ function App() {
           <Route path="/admin/feedback" element={<RequireAdmin><FeedbackInbox /></RequireAdmin>} />
           <Route path="/feedback/inbox" element={<Navigate to="/admin/feedback" replace />} />
         </Route>
+
+        {/* Unknown URLs land on the sales page. */}
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

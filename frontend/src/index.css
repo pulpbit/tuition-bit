@@ -121,6 +121,13 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* Sales-page anchor links glide to their section; reduced motion keeps jumps. */
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
   /*
    * The sign-in card sits inside a blur glow that is deliberately larger than
    * the card (`-inset-4`). On a narrow phone that glow overflows the viewport
