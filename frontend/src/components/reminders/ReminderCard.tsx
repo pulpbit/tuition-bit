@@ -1,6 +1,12 @@
-import { useState } from 'react';
-import { Send, XCircle, ChevronDown, ChevronUp, Check, Loader2, MessageSquareText } from 'lucide-react';
-import { API_URL } from '../../lib/api';
+import { useEffect, useState } from 'react';
+import { useAuth } from '@clerk/clerk-react';
+import {
+  Send, XCircle, ChevronDown, ChevronUp, Check, Loader2, MessageSquareText, AlertTriangle,
+} from 'lucide-react';
+import { redirectWhatsAppMessage } from '../../lib/whatsapp';
+import {
+  clearPendingSend, readPendingSend, rememberPendingSend, resolveReminder,
+} from '../../lib/reminders';
 
 interface Reminder {
   id: string;
@@ -14,54 +20,82 @@ interface Reminder {
 
 interface ReminderCardProps {
   reminder: Reminder;
-  token: string;
-  onUpdate: () => void;
+  onHandled: (id: string) => void;
 }
 
-export default function ReminderCard({ reminder, token, onUpdate }: ReminderCardProps) {
+export default function ReminderCard({ reminder, onHandled }: ReminderCardProps) {
+  const { getToken } = useAuth();
   const [expanded, setExpanded] = useState(false);
   const [sentLoading, setSentLoading] = useState(false);
   const [dismissLoading, setDismissLoading] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const isFirst = reminder.reminder_number === 1;
   const tone = isFirst
     ? 'border-amber-200 bg-amber-50 text-amber-700'
     : 'border-rose-200 bg-rose-50 text-rose-700';
 
+  // If the tab was reloaded while the tutor was inside WhatsApp, bring the
+  // "Did you send it?" prompt back so the reminder can still be marked sent.
+  useEffect(() => {
+    const pending = readPendingSend();
+    if (pending && pending.id === reminder.id) {
+      setShowConfirm(true);
+    }
+  }, [reminder.id]);
+
   const handleSend = () => {
-    const number = reminder.whatsapp?.replace(/[^0-9]/g, '') || '';
-    if (!number) return;
-    window.open(`https://wa.me/${number}?text=${encodeURIComponent(reminder.message)}`, '_blank');
+    setSendError(null);
+    setConfirmError(null);
+    // Open the window inside the tap so browsers do not block the popup.
+    const popup = window.open('about:blank', '_blank');
+    const opened = redirectWhatsAppMessage(popup, reminder.whatsapp, reminder.message);
+    if (!opened) {
+      setSendError('Could not open WhatsApp. Allow pop-ups for this site and try again.');
+      return;
+    }
+    rememberPendingSend(reminder.id, reminder.student_name);
     setShowConfirm(true);
   };
 
   const markSent = async () => {
     setSentLoading(true);
+    setConfirmError(null);
     try {
-      await fetch(`${API_URL}/api/reminders/${reminder.id}/sent`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      onUpdate();
-    } catch (err) {
-      console.error(err);
+      const result = await resolveReminder(getToken, reminder.id, 'sent');
+      if (!result.ok) {
+        setConfirmError(result.error || 'Could not mark this reminder as sent. Please try again.');
+        return;
+      }
+      clearPendingSend(reminder.id);
+      setShowConfirm(false);
+      onHandled(reminder.id);
     } finally {
       setSentLoading(false);
-      setShowConfirm(false);
     }
+  };
+
+  const notSent = () => {
+    if (sentLoading) return;
+    clearPendingSend(reminder.id);
+    setConfirmError(null);
+    setShowConfirm(false);
   };
 
   const handleDismiss = async () => {
     setDismissLoading(true);
+    setSendError(null);
     try {
-      await fetch(`${API_URL}/api/reminders/${reminder.id}/dismiss`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      onUpdate();
-    } catch (err) {
-      console.error(err);
+      const result = await resolveReminder(getToken, reminder.id, 'dismiss');
+      if (!result.ok) {
+        setSendError(result.error || 'Could not dismiss this reminder. Please try again.');
+        return;
+      }
+      clearPendingSend(reminder.id);
+      setShowConfirm(false);
+      onHandled(reminder.id);
     } finally {
       setDismissLoading(false);
     }
@@ -106,16 +140,30 @@ export default function ReminderCard({ reminder, token, onUpdate }: ReminderCard
               <p className="mt-2 line-clamp-2 text-sm text-ink-500">{reminder.message}</p>
             )}
 
+            {sendError && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{sendError}</span>
+              </div>
+            )}
+
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               <button
                 onClick={handleSend}
-                disabled={sentLoading || !reminder.whatsapp}
+                disabled={sentLoading || dismissLoading || !reminder.whatsapp}
                 className="btn btn-primary flex-1"
               >
                 {sentLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                 Send on WhatsApp
               </button>
-              <button onClick={handleDismiss} disabled={dismissLoading} className="btn btn-secondary">
+              <button
+                onClick={handleDismiss}
+                disabled={dismissLoading || sentLoading}
+                className="btn btn-secondary"
+              >
                 {dismissLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
                 Dismiss
               </button>
@@ -126,7 +174,12 @@ export default function ReminderCard({ reminder, token, onUpdate }: ReminderCard
 
       {showConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/50 p-4 backdrop-blur-sm">
-          <div className="animate-rise w-full max-w-xs rounded-2xl bg-white p-6 text-center shadow-pop">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm reminder sent"
+            className="animate-rise w-full max-w-xs rounded-2xl bg-white p-6 text-center shadow-pop"
+          >
             <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-50">
               <MessageSquareText className="h-6 w-6 text-emerald-600" />
             </span>
@@ -134,12 +187,22 @@ export default function ReminderCard({ reminder, token, onUpdate }: ReminderCard
             <p className="mt-1 text-sm text-ink-500">
               Marking it sent removes it from your pending list.
             </p>
+            {confirmError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-left text-sm font-medium text-rose-700"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{confirmError}</span>
+              </div>
+            )}
             <div className="mt-6 flex gap-3">
-              <button onClick={() => setShowConfirm(false)} className="btn btn-secondary flex-1">
+              <button onClick={notSent} disabled={sentLoading} className="btn btn-secondary flex-1">
                 No
               </button>
-              <button onClick={markSent} className="btn btn-primary flex-1">
-                <Check className="h-4 w-4" /> Yes, sent
+              <button onClick={markSent} disabled={sentLoading} className="btn btn-primary flex-1">
+                {sentLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                {sentLoading ? 'Saving...' : 'Yes, sent'}
               </button>
             </div>
           </div>

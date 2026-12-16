@@ -75,23 +75,36 @@ const PAYMENTS = [
   { id: 'p3', student_id: 's1', amount: 2000, payment_date: '2026-08-03', billing_period: '2026-08', payment_mode: 'Cash', notes: '' },
 ];
 
-const ROUTES: Record<string, unknown> = {
-  '/api/metrics': METRICS,
-  '/api/students': STUDENTS,
-  '/api/fees': FEES,
-  '/api/attendance': ATTENDANCE,
-  '/api/reminders': REMINDERS,
-  '/api/students/s1': STUDENTS[0],
-  '/api/students/s1/fees': PAYMENTS,
+let reminders = REMINDERS.map((r) => ({ ...r }));
+
+const ROUTES: Record<string, () => unknown> = {
+  '/api/metrics': () => METRICS,
+  '/api/students': () => STUDENTS,
+  '/api/fees': () => FEES,
+  '/api/attendance': () => ATTENDANCE,
+  '/api/reminders': () => reminders,
+  '/api/students/s1/fees': () => PAYMENTS,
+  '/api/students/s1': () => STUDENTS[0],
 };
 
-const json = (body: unknown) =>
-  Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+const json = (body: unknown, status = 200) =>
+  Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
 
-globalThis.fetch = ((input: RequestInfo | URL) => {
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(typeof input === 'object' && 'url' in input ? input.url : input);
+  const method = (init?.method || 'GET').toUpperCase();
+
+  // Mirror the real API: sent/dismiss removes the reminder from the pending list.
+  const settle = /\/api\/reminders\/([^/?]+)\/(sent|dismiss)/.exec(url);
+  if (settle && method === 'POST') {
+    const id = decodeURIComponent(settle[1]);
+    if (!reminders.some((r) => r.id === id)) return json({ error: 'Reminder not found' }, 404);
+    reminders = reminders.filter((r) => r.id !== id);
+    return json({ message: 'Reminder updated', status: settle[2] });
+  }
+
   const key = Object.keys(ROUTES).find((k) => url.includes(k));
-  return json(key ? ROUTES[key] : []);
+  return json(key ? ROUTES[key]() : []);
 }) as typeof fetch;
 
 createRoot(document.getElementById('root')!).render(

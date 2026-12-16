@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '@clerk/clerk-react';
-import { Send, Inbox, RefreshCw } from 'lucide-react';
+import { Send, Inbox, RefreshCw, AlertTriangle } from 'lucide-react';
 import { API_URL } from '../lib/api';
+import { clearPendingSend, notifyRemindersChanged, readPendingSend } from '../lib/reminders';
 import ReminderCard from '../components/reminders/ReminderCard';
 import SendAllModal from '../components/reminders/SendAllModal';
 
@@ -21,37 +22,71 @@ export default function Reminders() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sendAllOpen, setSendAllOpen] = useState(false);
-  const [token, setToken] = useState<string>('');
-
-  useEffect(() => {
-    getToken().then((t) => {
-      if (t) setToken(t);
-    });
-  }, [getToken]);
+  const [error, setError] = useState<string | null>(null);
+  const lastFocusRefresh = useRef(0);
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
 
   const fetchReminders = useCallback(
     async (silent = false) => {
       if (silent) setRefreshing(true);
       else setLoading(true);
       try {
-        const t = await getToken();
+        const t = await getTokenRef.current();
+        if (!t) throw new Error('Not signed in');
         const res = await fetch(`${API_URL}/api/reminders`, {
           headers: { Authorization: `Bearer ${t}` },
         });
-        if (res.ok) setReminders(await res.json());
+        if (!res.ok) throw new Error(`Request failed with ${res.status}`);
+        const data = (await res.json()) as Reminder[];
+        setReminders(data);
+        setError(null);
+        // Drop a stale handoff marker once its reminder is no longer pending.
+        const pending = readPendingSend();
+        if (pending && !data.some((r) => r.id === pending.id)) clearPendingSend();
       } catch (err) {
         console.error(err);
+        if (!silent) setError('Could not load reminders. Check your connection and try again.');
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [getToken],
+    [],
   );
 
   useEffect(() => {
     fetchReminders();
   }, [fetchReminders]);
+
+  // When the tutor comes back from WhatsApp, pick up anything already handled
+  // so the list never shows a reminder that is done.
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusRefresh.current < 1500) return;
+      lastFocusRefresh.current = now;
+      fetchReminders(true);
+    };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    window.addEventListener('focus', refreshOnReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+      window.removeEventListener('focus', refreshOnReturn);
+    };
+  }, [fetchReminders]);
+
+  // Clear the reminder from the list immediately, then resync quietly.
+  const handleHandled = useCallback(
+    (id: string) => {
+      setReminders((prev) => prev.filter((r) => r.id !== id));
+      setError(null);
+      notifyRemindersChanged();
+      fetchReminders(true);
+    },
+    [fetchReminders],
+  );
 
   const sendable = reminders.filter((r) => r.whatsapp).length;
 
@@ -86,6 +121,22 @@ export default function Reminders() {
         </div>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="flex-1">{error}</span>
+          <button
+            onClick={() => fetchReminders()}
+            className="shrink-0 rounded-lg px-2 py-0.5 text-sm font-semibold text-rose-700 underline underline-offset-2 hover:bg-rose-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="space-y-3">
           {Array.from({ length: 3 }).map((_, i) => (
@@ -110,7 +161,7 @@ export default function Reminders() {
       ) : (
         <div className="space-y-3">
           {reminders.map((r) => (
-            <ReminderCard key={r.id} reminder={r} token={token} onUpdate={() => fetchReminders(true)} />
+            <ReminderCard key={r.id} reminder={r} onHandled={handleHandled} />
           ))}
         </div>
       )}
@@ -118,9 +169,9 @@ export default function Reminders() {
       {sendAllOpen && (
         <SendAllModal
           reminders={reminders}
-          token={token}
           onClose={() => setSendAllOpen(false)}
           onComplete={() => fetchReminders(true)}
+          onHandled={handleHandled}
         />
       )}
     </div>

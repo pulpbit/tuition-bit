@@ -49,40 +49,69 @@ reminders.get('/history', async (c) => {
   return c.json(result.results)
 })
 
-reminders.post('/:id/sent', async (c) => {
+/**
+ * A reminder can only move out of 'pending' once. Retries (double tap, flaky
+ * network, or coming back after the session token expired) must not fail or
+ * overwrite a state it already reached — e.g. a paid reminder that was
+ * 'cleared' stays cleared.
+ */
+async function settleReminder(
+  c: any,
+  action: 'sent' | 'dismiss',
+): Promise<Response> {
   const auth = getAuth(c)
   const orgId = auth!.orgId || auth!.userId
   const id = c.req.param('id')
 
-  const result = await c.env.DB.prepare(
-    `UPDATE fee_reminders
-     SET status = 'sent', sent_at = CURRENT_TIMESTAMP
-     WHERE id = ? AND org_id = ? AND status = 'pending'`,
-  ).bind(id, orgId).run()
+  const existing = await c.env.DB.prepare(
+    `SELECT status FROM fee_reminders WHERE id = ? AND org_id = ?`,
+  ).bind(id, orgId).first()
 
-  if (result.meta.changes === 0) {
-    return c.json({ error: 'Reminder not found or already handled' }, 404)
+  if (!existing) {
+    return c.json({ error: 'Reminder not found' }, 404)
+  }
+  if (existing.status !== 'pending') {
+    return c.json({
+      message: 'Reminder already handled',
+      already_handled: true,
+      status: existing.status,
+    })
   }
 
-  return c.json({ message: 'Reminder marked as sent' })
-})
-
-reminders.post('/:id/dismiss', async (c) => {
-  const auth = getAuth(c)
-  const orgId = auth!.orgId || auth!.userId
-  const id = c.req.param('id')
-
-  const result = await c.env.DB.prepare(
-    `UPDATE fee_reminders
-     SET status = 'dismissed'
-     WHERE id = ? AND org_id = ? AND status = 'pending'`,
-  ).bind(id, orgId).run()
+  const statement = action === 'sent'
+    ? c.env.DB.prepare(
+        `UPDATE fee_reminders
+         SET status = 'sent', sent_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND org_id = ? AND status = 'pending'`,
+      )
+    : c.env.DB.prepare(
+        `UPDATE fee_reminders
+         SET status = 'dismissed'
+         WHERE id = ? AND org_id = ? AND status = 'pending'`,
+      )
+  const result = await statement.bind(id, orgId).run()
 
   if (result.meta.changes === 0) {
-    return c.json({ error: 'Reminder not found or already handled' }, 404)
+    // Another request (or the payment flow) settled it between the read and
+    // the write. Report the current state instead of an error.
+    const current = await c.env.DB.prepare(
+      `SELECT status FROM fee_reminders WHERE id = ? AND org_id = ?`,
+    ).bind(id, orgId).first()
+    if (!current) return c.json({ error: 'Reminder not found' }, 404)
+    return c.json({
+      message: 'Reminder already handled',
+      already_handled: true,
+      status: current.status,
+    })
   }
 
-  return c.json({ message: 'Reminder dismissed' })
-})
+  return c.json(action === 'sent'
+    ? { message: 'Reminder marked as sent', status: 'sent' }
+    : { message: 'Reminder dismissed', status: 'dismissed' })
+}
+
+reminders.post('/:id/sent', (c) => settleReminder(c, 'sent'))
+
+reminders.post('/:id/dismiss', (c) => settleReminder(c, 'dismiss'))
 
 export default reminders

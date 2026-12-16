@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { API_URL } from '../lib/api';
+import { REMINDERS_CHANGED_EVENT } from '../lib/reminders';
 import { useAdminAccess } from '../lib/admin';
 import { PlanProvider, usePlan } from '../lib/plan';
 import FeedbackButton from '../components/FeedbackButton';
@@ -116,7 +117,7 @@ export default function DashboardLayout() {
     }
     let cancelled = false;
 
-    (async () => {
+    const loadPendingReminders = async () => {
       try {
         const token = await getToken();
         const remindersRes = await fetch(`${API_URL}/api/reminders`, {
@@ -129,10 +130,14 @@ export default function DashboardLayout() {
       } catch (err) {
         console.error(err);
       }
-    })();
+    };
+
+    loadPendingReminders();
+    window.addEventListener(REMINDERS_CHANGED_EVENT, loadPendingReminders);
 
     return () => {
       cancelled = true;
+      window.removeEventListener(REMINDERS_CHANGED_EVENT, loadPendingReminders);
     };
   }, [getToken, location.pathname, isAdmin, adminLoading]);
 
